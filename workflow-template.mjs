@@ -276,236 +276,248 @@ export function prepareAutomaticProfile(document, template, model, info, revisio
         requiresPhoto = true;
       }
       const graph = base.graph;
-      const mainNodes = Object.entries(graph).filter(
-        ([, n]) =>
-          (info[n.class_type]?.output || []).includes('MODEL') &&
-          Object.keys(n.inputs).some((field) =>
-            ['unet_name', 'ckpt_name', 'model_name'].includes(field),
-          ),
-      );
-      const exactMain = mainNodes.filter(([, n]) =>
-        Object.values(n.inputs).some(
-          (value) =>
-            typeof value === 'string' &&
-            basename(value).toLowerCase() === basename(model.name).toLowerCase(),
-        ),
-      );
-      if (mainNodes.length !== 1 && exactMain.length !== 1)
-        throw new Error('주 모델이 여러 개인 템플릿은 설치 파일을 정확히 확인해야 해요');
-      const [mainId, main] = exactMain[0] || mainNodes[0] || [];
-      if (!main) throw new Error('선택한 모델을 읽는 노드가 없어요');
-      const mainField = Object.keys(main.inputs).find((field) =>
-        ['unet_name', 'ckpt_name', 'model_name'].includes(field),
-      );
-      const variant = (name) =>
-        String(name)
-          .toLowerCase()
-          .match(/(?:^|[ _/.-])(\d+b|fl2va|ref2va|high_noise|low_noise)(?=$|[ _/.-])/g)
-          ?.map((v) => v.replace(/^[ _/.-]/, '')) || [];
-      const wantedVariant = variant(main.inputs[mainField]);
-      const actualVariant = variant(model.name);
-      if (
-        wantedVariant.length &&
-        actualVariant.length &&
-        !wantedVariant.every((v) => actualVariant.includes(v))
-      )
-        throw new Error('모델의 크기나 생성 변형에 맞는 템플릿이 필요해요');
-      if (
-        /klein/i.test(model.name) &&
-        /(?:^|[_.-])base(?:[_.-]|$)/i.test(main.inputs[mainField]) !==
-          /(?:^|[_.-])base(?:[_.-]|$)/i.test(basename(model.name))
-      )
-        throw new Error('기본 모델과 증류 모델을 구분하는 템플릿이 필요해요');
-      // Keep the template's loader when it lists this model; GGUF needs its own loader.
-      let loader = main.class_type;
-      let field = mainField;
-      if (!choices(info[loader]?.input?.required?.[field]).includes(model.name)) {
-        loader = model.loader;
-        field = model.field;
-        if (
-          Object.values(graph).some((node) =>
-            Object.values(node.inputs).some(
-              (value) => Array.isArray(value) && value[0] === mainId && value[1] > 0,
-            ),
-          )
-        )
-          throw new Error('텍스트 인코더와 VAE가 포함된 체크포인트가 필요해요');
-        main.class_type = loader;
-        main.inputs = { [field]: model.name };
-        for (const [key, spec] of Object.entries(info[loader]?.input?.required || {})) {
-          if (key !== field && spec[1]?.default !== undefined) main.inputs[key] = spec[1].default;
-          else if (key !== field && choices(spec).length) main.inputs[key] = choices(spec)[0];
-        }
-      }
-      main.inputs[field] = model.name;
-      const bindings = [{ node: mainId, input: field, key: 'model' }];
-      const assets = { clip1: [], clip2: [], vae: [], audioVae: [] };
-      const defaults = {
-        width: 1024,
-        height: 1024,
-        steps: 20,
-        cfg: 1,
-        sampler: 'euler',
-        scheduler: 'simple',
-        denoise: 1,
-        fps: 24,
-        seconds: 5,
-      };
-      const constraints = {};
-      const positive = new Set(),
-        negative = new Set();
-      for (const node of Object.values(graph)) {
-        for (const [key, value] of Object.entries(node.inputs)) {
-          if (key === 'positive' || key === 'conditioning')
-            ancestors(graph, value).forEach((id) => positive.add(id));
-          if (key === 'negative') ancestors(graph, value).forEach((id) => negative.add(id));
-        }
-      }
-      let clipSlot = 0;
-      let multiple = 8;
-      let frameGrid = { step: 1, offset: 0 };
-      for (const [id, node] of Object.entries(graph)) {
-        const schema = info[node.class_type];
-        for (const [input, original] of Object.entries(node.inputs)) {
-          const spec = schema.input?.required?.[input] || schema.input?.optional?.[input];
-          if (Array.isArray(original)) continue;
-          if (node.class_type === 'LoadImage' && input === 'image') {
-            bindings.push({ node: id, input, key: 'photo' });
-            continue;
-          }
-          if (
-            !(id === mainId && input === field) &&
-            typeof original === 'string' &&
-            /\.(safetensors|ckpt|gguf|pth|bin)$/i.test(original)
-          ) {
-            const resolved = installedFile(original, choices(spec));
-            if (!resolved) throw new Error(`필요한 파일: ${basename(original)}`);
-            node.inputs[input] = resolved;
-            let key;
-            if (/^clip_name/.test(input)) key = ++clipSlot === 1 ? 'clip1' : 'clip2';
-            if (input === 'vae_name') key = /audio/i.test(resolved) ? 'audioVae' : 'vae';
-            if (key) {
-              assets[key].push(resolved);
-              bindings.push({ node: id, input, key });
-            }
-          }
-          let key = {
-            seed: 'seed',
-            noise_seed: 'seed',
-            width: 'width',
-            height: 'height',
-            steps: 'steps',
-            cfg: 'cfg',
-            sampler_name: 'sampler',
-            scheduler: 'scheduler',
-            denoise: 'denoise',
-            fps: 'fps',
-            frame_rate: 'fps',
-          }[input];
-          if (
-            typeof original === 'string' &&
-            ['text', 'prompt'].includes(input) &&
-            (schema.output || []).includes('CONDITIONING')
-          ) {
-            if (positive.has(id) && !negative.has(id)) key = 'positive';
-            else if (negative.has(id) && !positive.has(id)) key = 'negative';
-            // A zeroed positive conditioning is also an ancestor of negative, so inspect its immediate consumer.
-            else if (
-              positive.has(id) &&
-              Object.values(graph).some(
-                (n) =>
-                  ['ConditioningZeroOut', 'ConditioningZeroOutAndKeep'].includes(n.class_type) &&
-                  Object.values(n.inputs).some((v) => Array.isArray(v) && v[0] === id),
-              )
-            )
-              key = 'positive';
-          }
-          if (
-            template.mediaType === 'video' &&
-            ['length', 'num_frames', 'frames_number'].includes(input) &&
-            typeof original === 'number'
-          ) {
-            key = 'frames';
-            frameGrid = {
-              step: Math.max(1, spec?.[1]?.step || 1),
-              offset: original % Math.max(1, spec?.[1]?.step || 1),
-            };
-            defaults.seconds = original / defaults.fps;
-          }
-          if (key) {
-            bindings.push({ node: id, input, key });
-            if (Object.hasOwn(defaults, key)) defaults[key] = original;
-            if (['INT', 'FLOAT'].includes(spec?.[0]))
-              constraints[key] = { min: spec[1]?.min, max: spec[1]?.max, step: spec[1]?.step };
-            if (['width', 'height'].includes(key) && spec?.[1]?.step)
-              multiple = Math.max(multiple, spec[1].step);
-          }
-          if (input === 'batch_size') node.inputs[input] = 1;
-        }
-      }
-      if (!bindings.some((b) => b.key === 'positive'))
-        throw new Error('사용자 프롬프트를 연결할 입력을 확인해야 해요');
-      for (const key of [
-        'seed',
-        'steps',
-        'width',
-        'height',
-        ...(template.mediaType === 'video' ? ['frames', 'fps'] : []),
-      ])
-        if (!bindings.some((b) => b.key === key))
-          throw new Error(`${key}: 생성 설정을 연결할 입력을 확인해야 해요`);
-      for (const key of [
-        'steps',
-        'cfg',
-        'width',
-        'height',
-        'sampler',
-        'scheduler',
-        'fps',
-        'frames',
-        'denoise',
-      ]) {
-        const values = new Set(
-          bindings.filter((b) => b.key === key).map((b) => graph[b.node].inputs[b.input]),
-        );
-        if (values.size > 1)
-          throw new Error(`${key}: 단계별 설정이 다른 템플릿은 연결 확인이 필요해요`);
-      }
-      const frames = bindings.find((b) => b.key === 'frames');
-      if (frames) defaults.seconds = graph[frames.node].inputs[frames.input] / defaults.fps;
-      if (clipSlot > 2)
-        throw new Error('여러 텍스트 모델이 필요한 템플릿은 연결 대기 상태로 둡니다');
-      for (const key of Object.keys(assets)) assets[key] = [...new Set(assets[key])];
-      validateTemplateGraph(graph, info);
-      const structural = structuredClone(graph);
-      structural[mainId].inputs[field] = '';
-      const digest = createHash('sha256')
-        .update(JSON.stringify([model.name, template.name, structural]))
-        .digest('hex')
-        .slice(0, 20);
-      const source = {
-        template: template.name,
-        revision,
-        url: `https://github.com/Comfy-Org/workflow_templates/blob/${revision}/templates/${template.name}.json`,
-      };
-      return {
-        id: `auto:${digest}`,
-        label: model.baseModel,
-        models: [{ name: model.name, loader }],
-        source,
-        graph,
-        bindings,
-        assets,
-        defaults,
-        constraints,
-        multiple,
-        frameGrid,
-        media: template.mediaType,
-        requiresPhoto,
-      };
+      return prepareGraphProfile(graph, template, model, info, revision, requiresPhoto);
     } catch (error) {
       lastError = error.message;
     }
   }
   throw new Error(lastError);
+}
+
+export function prepareGraphProfile(
+  graph,
+  template,
+  model,
+  info,
+  revision,
+  requiresPhoto = Object.values(graph).some((node) => node.class_type === 'LoadImage'),
+) {
+  const mainNodes = Object.entries(graph).filter(
+    ([, n]) =>
+      (info[n.class_type]?.output || []).includes('MODEL') &&
+      Object.keys(n.inputs).some((field) =>
+        ['unet_name', 'ckpt_name', 'model_name'].includes(field),
+      ),
+  );
+  const exactMain = mainNodes.filter(([, n]) =>
+    Object.values(n.inputs).some(
+      (value) =>
+        typeof value === 'string' &&
+        basename(value).toLowerCase() === basename(model.name).toLowerCase(),
+    ),
+  );
+  if (mainNodes.length !== 1 && exactMain.length !== 1)
+    throw new Error('주 모델이 여러 개인 템플릿은 설치 파일을 정확히 확인해야 해요');
+  const [mainId, main] = exactMain[0] || mainNodes[0] || [];
+  if (!main) throw new Error('선택한 모델을 읽는 노드가 없어요');
+  const mainField = Object.keys(main.inputs).find((field) =>
+    ['unet_name', 'ckpt_name', 'model_name'].includes(field),
+  );
+  const variant = (name) =>
+    String(name)
+      .toLowerCase()
+      .match(/(?:^|[ _/.-])(\d+b|fl2va|ref2va|high_noise|low_noise)(?=$|[ _/.-])/g)
+      ?.map((v) => v.replace(/^[ _/.-]/, '')) || [];
+  const wantedVariant = variant(main.inputs[mainField]);
+  const actualVariant = variant(model.name);
+  if (
+    wantedVariant.length &&
+    actualVariant.length &&
+    !wantedVariant.every((v) => actualVariant.includes(v))
+  )
+    throw new Error('모델의 크기나 생성 변형에 맞는 템플릿이 필요해요');
+  if (
+    /klein/i.test(model.name) &&
+    /(?:^|[_.-])base(?:[_.-]|$)/i.test(main.inputs[mainField]) !==
+      /(?:^|[_.-])base(?:[_.-]|$)/i.test(basename(model.name))
+  )
+    throw new Error('기본 모델과 증류 모델을 구분하는 템플릿이 필요해요');
+  // Keep the template's loader when it lists this model; GGUF needs its own loader.
+  let loader = main.class_type;
+  let field = mainField;
+  if (!choices(info[loader]?.input?.required?.[field]).includes(model.name)) {
+    loader = model.loader;
+    field = model.field;
+    if (
+      Object.values(graph).some((node) =>
+        Object.values(node.inputs).some(
+          (value) => Array.isArray(value) && value[0] === mainId && value[1] > 0,
+        ),
+      )
+    )
+      throw new Error('텍스트 인코더와 VAE가 포함된 체크포인트가 필요해요');
+    main.class_type = loader;
+    main.inputs = { [field]: model.name };
+    for (const [key, spec] of Object.entries(info[loader]?.input?.required || {})) {
+      if (key !== field && spec[1]?.default !== undefined) main.inputs[key] = spec[1].default;
+      else if (key !== field && choices(spec).length) main.inputs[key] = choices(spec)[0];
+    }
+  }
+  main.inputs[field] = model.name;
+  const bindings = [{ node: mainId, input: field, key: 'model' }];
+  const assets = { clip1: [], clip2: [], vae: [], audioVae: [] };
+  const defaults = {
+    width: 1024,
+    height: 1024,
+    steps: 20,
+    cfg: 1,
+    sampler: 'euler',
+    scheduler: 'simple',
+    denoise: 1,
+    fps: 24,
+    seconds: 5,
+  };
+  const constraints = {};
+  const positive = new Set(),
+    negative = new Set();
+  for (const node of Object.values(graph)) {
+    for (const [key, value] of Object.entries(node.inputs)) {
+      if (key === 'positive' || key === 'conditioning')
+        ancestors(graph, value).forEach((id) => positive.add(id));
+      if (key === 'negative') ancestors(graph, value).forEach((id) => negative.add(id));
+    }
+  }
+  let clipSlot = 0;
+  let multiple = 8;
+  let frameGrid = { step: 1, offset: 0 };
+  for (const [id, node] of Object.entries(graph)) {
+    const schema = info[node.class_type];
+    for (const [input, original] of Object.entries(node.inputs)) {
+      const spec = schema.input?.required?.[input] || schema.input?.optional?.[input];
+      if (Array.isArray(original)) continue;
+      if (node.class_type === 'LoadImage' && input === 'image') {
+        bindings.push({ node: id, input, key: 'photo' });
+        continue;
+      }
+      if (
+        !(id === mainId && input === field) &&
+        typeof original === 'string' &&
+        /\.(safetensors|ckpt|gguf|pth|bin)$/i.test(original)
+      ) {
+        const resolved = installedFile(original, choices(spec));
+        if (!resolved) throw new Error(`필요한 파일: ${basename(original)}`);
+        node.inputs[input] = resolved;
+        let key;
+        if (/^clip_name/.test(input)) key = ++clipSlot === 1 ? 'clip1' : 'clip2';
+        if (input === 'vae_name') key = /audio/i.test(resolved) ? 'audioVae' : 'vae';
+        if (key) {
+          assets[key].push(resolved);
+          bindings.push({ node: id, input, key });
+        }
+      }
+      let key = {
+        seed: 'seed',
+        noise_seed: 'seed',
+        width: 'width',
+        height: 'height',
+        steps: 'steps',
+        cfg: 'cfg',
+        sampler_name: 'sampler',
+        scheduler: 'scheduler',
+        denoise: 'denoise',
+        fps: 'fps',
+        frame_rate: 'fps',
+      }[input];
+      if (
+        typeof original === 'string' &&
+        ['text', 'prompt', 'negative_prompt'].includes(input) &&
+        (schema.output || []).includes('CONDITIONING')
+      ) {
+        if (node.class_type === 'TextEncodeQwenImage21')
+          key = input === 'negative_prompt' ? 'negative' : 'positive';
+        else if (positive.has(id) && !negative.has(id)) key = 'positive';
+        else if (negative.has(id) && !positive.has(id)) key = 'negative';
+        // A zeroed positive conditioning is also an ancestor of negative, so inspect its immediate consumer.
+        else if (
+          positive.has(id) &&
+          Object.values(graph).some(
+            (n) =>
+              ['ConditioningZeroOut', 'ConditioningZeroOutAndKeep'].includes(n.class_type) &&
+              Object.values(n.inputs).some((v) => Array.isArray(v) && v[0] === id),
+          )
+        )
+          key = 'positive';
+      }
+      if (
+        template.mediaType === 'video' &&
+        ['length', 'num_frames', 'frames_number'].includes(input) &&
+        typeof original === 'number'
+      ) {
+        key = 'frames';
+        frameGrid = {
+          step: Math.max(1, spec?.[1]?.step || 1),
+          offset: original % Math.max(1, spec?.[1]?.step || 1),
+        };
+        defaults.seconds = original / defaults.fps;
+      }
+      if (key) {
+        bindings.push({ node: id, input, key });
+        if (Object.hasOwn(defaults, key)) defaults[key] = original;
+        if (['INT', 'FLOAT'].includes(spec?.[0]))
+          constraints[key] = { min: spec[1]?.min, max: spec[1]?.max, step: spec[1]?.step };
+        if (['width', 'height'].includes(key) && spec?.[1]?.step)
+          multiple = Math.max(multiple, spec[1].step);
+      }
+      if (input === 'batch_size') node.inputs[input] = 1;
+    }
+  }
+  if (!bindings.some((b) => b.key === 'positive'))
+    throw new Error('사용자 프롬프트를 연결할 입력을 확인해야 해요');
+  for (const key of [
+    'seed',
+    'steps',
+    'width',
+    'height',
+    ...(template.mediaType === 'video' ? ['frames', 'fps'] : []),
+  ])
+    if (!bindings.some((b) => b.key === key))
+      throw new Error(`${key}: 생성 설정을 연결할 입력을 확인해야 해요`);
+  for (const key of [
+    'steps',
+    'cfg',
+    'width',
+    'height',
+    'sampler',
+    'scheduler',
+    'fps',
+    'frames',
+    'denoise',
+  ]) {
+    const values = new Set(
+      bindings.filter((b) => b.key === key).map((b) => graph[b.node].inputs[b.input]),
+    );
+    if (values.size > 1)
+      throw new Error(`${key}: 단계별 설정이 다른 템플릿은 연결 확인이 필요해요`);
+  }
+  const frames = bindings.find((b) => b.key === 'frames');
+  if (frames) defaults.seconds = graph[frames.node].inputs[frames.input] / defaults.fps;
+  if (clipSlot > 2) throw new Error('여러 텍스트 모델이 필요한 템플릿은 연결 대기 상태로 둡니다');
+  for (const key of Object.keys(assets)) assets[key] = [...new Set(assets[key])];
+  validateTemplateGraph(graph, info);
+  const structural = structuredClone(graph);
+  structural[mainId].inputs[field] = '';
+  const digest = createHash('sha256')
+    .update(JSON.stringify([model.name, template.name, structural]))
+    .digest('hex')
+    .slice(0, 20);
+  const source = {
+    template: template.name,
+    revision,
+    url: `https://github.com/Comfy-Org/workflow_templates/blob/${revision}/templates/${template.name}.json`,
+  };
+  return {
+    id: `auto:${digest}`,
+    label: model.baseModel,
+    models: [{ name: model.name, loader }],
+    source,
+    graph,
+    bindings,
+    assets,
+    defaults,
+    constraints,
+    multiple,
+    frameGrid,
+    media: template.mediaType,
+    requiresPhoto,
+  };
 }

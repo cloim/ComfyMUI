@@ -1,6 +1,7 @@
 import type { Generation, Workflow } from './domain';
 
 export type AutomaticProfile = {
+  origin?: 'custom';
   id: `auto:${string}`;
   label: string;
   models: { name: string; loader: string }[];
@@ -19,11 +20,26 @@ export type AutomaticProfile = {
   requiresPhoto: boolean;
 };
 export type AutomaticProfileStatus = {
+  entries?: {
+    profile: AutomaticProfile;
+    enabled: boolean;
+    available: boolean;
+    issue: string;
+    automatic: boolean;
+    modified: boolean;
+  }[];
+  preferences?: Record<string, ProfilePreference>;
+  managementError?: string;
   profiles: AutomaticProfile[];
   pending: { name: string; reason: string }[];
   scanning: boolean;
   error: string;
   ready?: boolean;
+};
+export type ProfilePreference = {
+  enabled?: boolean;
+  label?: string;
+  defaults?: Partial<AutomaticProfile['defaults']>;
 };
 export const automaticFrames = (p: AutomaticProfile, seconds: number, fps: number) =>
   Math.max(
@@ -31,6 +47,42 @@ export const automaticFrames = (p: AutomaticProfile, seconds: number, fps: numbe
     Math.round((seconds * fps - p.frameGrid.offset) / p.frameGrid.step) * p.frameGrid.step +
       p.frameGrid.offset,
   );
+export function readProfileDocument(value: unknown): AutomaticProfile {
+  const p = value as AutomaticProfile;
+  if (
+    !p ||
+    typeof p.label !== 'string' ||
+    !['image', 'video'].includes(p.media) ||
+    !p.defaults ||
+    !Array.isArray(p.models) ||
+    !p.models.length ||
+    !p.models.every((m) => m && typeof m.name === 'string' && typeof m.loader === 'string') ||
+    !Array.isArray(p.bindings) ||
+    !p.bindings.every(
+      (b) =>
+        b && ['key', 'node', 'input'].every((key) => typeof b[key as keyof typeof b] === 'string'),
+    ) ||
+    !p.graph ||
+    typeof p.graph !== 'object' ||
+    Array.isArray(p.graph) ||
+    !p.frameGrid ||
+    !Number.isFinite(p.multiple)
+  )
+    throw new Error('내보낸 생성 프로필의 기본 정보와 입력 연결을 확인해 주세요');
+  if (
+    !['clip1', 'clip2', 'vae', 'audioVae'].every((key) =>
+      Array.isArray(p.assets?.[key as keyof typeof p.assets]),
+    ) ||
+    !['width', 'height', 'steps', 'cfg', 'denoise', 'fps', 'seconds'].every((key) =>
+      Number.isFinite(p.defaults[key as keyof typeof p.defaults]),
+    ) ||
+    !['sampler', 'scheduler'].every(
+      (key) => typeof p.defaults[key as keyof typeof p.defaults] === 'string',
+    )
+  )
+    throw new Error('생성 프로필의 기본값과 설치 파일 목록을 확인해 주세요');
+  return structuredClone(p);
+}
 
 export function validateAutomaticSettings(p: AutomaticProfile, s: Generation) {
   if (
@@ -77,6 +129,7 @@ export function buildAutomaticWorkflow(
   const graph = structuredClone(p.graph);
   const values: Record<string, unknown> = {
     ...s,
+    ...(photo && s.referenceStrength !== undefined ? { denoise: 1 - s.referenceStrength } : {}),
     photo,
     frames: automaticFrames(p, s.seconds || p.defaults.seconds, s.fps || p.defaults.fps),
   };

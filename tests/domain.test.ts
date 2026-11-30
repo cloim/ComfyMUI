@@ -25,6 +25,22 @@ const settings = {
   clip2: 'Flux1.D/t5xxl_fp8.safetensors',
   vae: 'Flux1.D/ae.safetensors',
 };
+it('encodes an attached reference and translates reference strength into sampling denoise', () => {
+  const reference = { filename: 'reference.png', subfolder: '', type: 'input' };
+  const graph = buildWorkflow({
+    ...settings,
+    positive: 'a lake',
+    editSource: reference,
+    referenceStrength: 0.8,
+  });
+  expect(graph['52'].class_type).toBe('VAEEncode');
+  expect(graph['5'].inputs.latent_image).toEqual(['52', 0]);
+  expect(graph['5'].inputs.denoise).toBeCloseTo(0.2);
+  expect(graph['4']).toBeUndefined();
+  const plain = buildWorkflow({ ...settings, positive: 'a lake', referenceStrength: 0.8 });
+  expect(plain['50']).toBeUndefined();
+  expect(plain['5'].inputs.denoise).toBe(1);
+});
 describe('generation graph', () => {
   it('chains LoRA model and CLIP independently and preserves sampling parameters', () => {
     const w = buildWorkflow({

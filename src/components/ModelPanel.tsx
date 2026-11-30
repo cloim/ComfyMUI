@@ -1,5 +1,6 @@
 import { useMemo, type ReactNode } from 'react';
-import { Box, RefreshCw } from 'lucide-react';
+import { Box, RefreshCw, SlidersHorizontal } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { useStudioSelector } from '../studio';
 import {
   catalog,
@@ -14,6 +15,7 @@ import { Section, Picker, Field, IconButton, SelectControl } from './ui';
 import { generationProfile } from '../generation-profiles';
 
 export default function ModelPanel({ children }: { children?: ReactNode }) {
+  const navigate = useNavigate();
   const {
     settings: s,
     setSettings,
@@ -103,6 +105,11 @@ export default function ModelPanel({ children }: { children?: ReactNode }) {
         action={
           <div className="-my-1.5 -mr-1 flex items-center">
             <IconButton
+              icon={SlidersHorizontal}
+              label="생성 프로필 관리"
+              onClick={() => navigate('/models?tab=profiles')}
+            />
+            <IconButton
               icon={RefreshCw}
               label="설치 목록 새로고침"
               disabled={connectionState === 'connecting'}
@@ -122,9 +129,11 @@ export default function ModelPanel({ children }: { children?: ReactNode }) {
               onChange={(e) => chooseFamily(e.target.value as ModelFamily)}
             >
               <optgroup label="이미지">
-                {families.filter((f) => !f.video).map(familyOption)}
+                {families.filter((f) => !f.video && f.enabled !== false).map(familyOption)}
               </optgroup>
-              <optgroup label="영상">{families.filter((f) => f.video).map(familyOption)}</optgroup>
+              <optgroup label="영상">
+                {families.filter((f) => f.video && f.enabled !== false).map(familyOption)}
+              </optgroup>
             </SelectControl>
             {connectionState === 'connecting' ? (
               <div
@@ -168,10 +177,22 @@ export default function ModelPanel({ children }: { children?: ReactNode }) {
           )}
           {automatic && (
             <p className="text-2xs leading-relaxed text-muted">
-              공식 템플릿으로 자동 등록됐어요 |{' '}
-              <a className="underline" href={automatic.source.url} target="_blank" rel="noreferrer">
-                연결된 템플릿
-              </a>
+              {automatic.origin === 'custom'
+                ? '사용자 프로필로 연결됐어요'
+                : '공식 템플릿으로 자동 등록됐어요'}{' '}
+              {automatic.source.url && (
+                <>
+                  |{' '}
+                  <a
+                    className="underline"
+                    href={automatic.source.url}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    연결된 템플릿
+                  </a>
+                </>
+              )}
             </p>
           )}
           <details className="rounded-lg bg-paper p-3" open={!encodersReady || undefined}>
@@ -234,7 +255,17 @@ export default function ModelPanel({ children }: { children?: ReactNode }) {
             </div>
           </details>
           {!automatic && children}
-          <p role="status" aria-live="polite" className="text-2xs text-muted">
+          <p
+            role="status"
+            aria-live="polite"
+            className={
+              automaticProfiles.scanning ||
+              automaticProfiles.error ||
+              automaticProfiles.profiles.length
+                ? 'text-2xs text-muted'
+                : 'sr-only'
+            }
+          >
             {automaticProfiles.scanning
               ? '새 모델의 공식 프로필을 자동으로 연결하고 있어요'
               : automaticProfiles.error

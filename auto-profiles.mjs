@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { choices, prepareAutomaticProfile, validateTemplateGraph } from './workflow-template.mjs';
+import { profileManager } from './profile-manager.mjs';
 
 const repository = 'https://raw.githubusercontent.com/Comfy-Org/workflow_templates';
 const normalize = (value) =>
@@ -119,6 +120,16 @@ export function automaticProfileService(
     indexCache,
     observedAt = 0,
     schemaPending;
+  const management = profileManager(cacheFile.replace(/\.json$/, '.managed.json'), () => info);
+  async function managedStatus() {
+    await loaded;
+    await management.ingest(state.profiles);
+    return {
+      ...state,
+      ...(await management.snapshot()),
+      ready: Boolean(info),
+    };
+  }
   const loaded = readFile(cacheFile, 'utf8')
     .then((raw) => {
       const saved = JSON.parse(raw);
@@ -276,23 +287,74 @@ export function automaticProfileService(
     },
     middleware: async (req, res, next) => {
       const url = new URL(req.url || '/', 'http://localhost');
-      if (req.method !== 'GET' || url.pathname !== '/api/generation-profiles') return next();
-      await loaded;
-      if (enabled && (!info || now() - observedAt >= 60000) && !schemaPending) {
-        schemaPending = json(`${upstream}/object_info`)
-          .then(observe)
-          .catch(() => {})
-          .finally(() => {
-            schemaPending = undefined;
-          });
+      if (!['/api/generation-profiles', '/api/generation-profiles/manage'].includes(url.pathname))
+        return next();
+      if (req.method !== 'GET' && req.method !== 'POST') return next();
+      const send = (status, body) => {
+        res.statusCode = status;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.end(JSON.stringify(body));
+      };
+      try {
+        if (req.method === 'POST') {
+          if (url.pathname !== '/api/generation-profiles/manage') return next();
+          const origin = req.headers.origin;
+          const host = req.headers.host;
+          if (
+            origin &&
+            new URL(origin).host !== host &&
+            new URL(origin).host !==
+              String(req.headers['x-forwarded-host'] || '')
+                .split(',')[0]
+                .trim()
+          )
+            return send(403, { error: { message: '같은 앱에서 프로필을 관리해 주세요' } });
+          if (!/^application\/json\b/i.test(req.headers['content-type'] || ''))
+            return send(415, { error: { message: 'JSON 형식으로 요청해 주세요' } });
+          let body = req.body;
+          if (!body) {
+            let length = 0;
+            const chunks = [];
+            for await (const chunk of req) {
+              length += chunk.length;
+              if (length > 2_000_000)
+                return send(413, { error: { message: '2MB 이하의 프로필을 가져와 주세요' } });
+              chunks.push(chunk);
+            }
+            body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          }
+          if (!body || typeof body.action !== 'string')
+            throw new Error('프로필 관리 작업을 선택해 주세요');
+          if (body.action === 'refresh') {
+            const fresh = await json(`${upstream}/object_info`);
+            observe(fresh);
+            indexCache = undefined;
+            schedule(true);
+            return send(200, await managedStatus());
+          }
+          await loaded;
+          if (!info) observe(await json(`${upstream}/object_info`));
+          await management.ingest(state.profiles);
+          const result = await management.apply(body.action, body);
+          return send(200, { ...(await managedStatus()), result });
+        }
+        if (url.pathname !== '/api/generation-profiles') return next();
+        await loaded;
+        if (enabled && (!info || now() - observedAt >= 60000) && !schemaPending) {
+          schemaPending = json(`${upstream}/object_info`)
+            .then(observe)
+            .catch(() => {})
+            .finally(() => {
+              schemaPending = undefined;
+            });
+        }
+        // The object-info middleware is the single source of installed schemas.
+        schedule(url.searchParams.get('refresh') === '1');
+        send(200, await managedStatus());
+      } catch (error) {
+        send(400, { error: { message: error.message } });
       }
-      // The object-info middleware is the single source of installed schemas.
-      schedule(url.searchParams.get('refresh') === '1');
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-store');
-      res.end(
-        JSON.stringify({ ...state, ready: Boolean(info) && signature === completedSignature }),
-      );
     },
   };
 }

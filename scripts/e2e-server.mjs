@@ -360,6 +360,32 @@ schema.SaveVideo = { input: { required: {} }, output_node: true };
 // The prompt helpers generate text with a Qwen3-VL encoder through TextGenerate.
 schema.TextGenerate = { input: { required: {} } };
 schema.PreviewAny = { input: { required: { source: ['*'] } }, output_node: true };
+// Native output contracts are also consumed by profile import and connection validation.
+for (const [name, output] of Object.entries({
+  UNETLoader: ['MODEL'],
+  UnetLoaderGGUF: ['MODEL'],
+  CheckpointLoaderSimple: ['MODEL', 'CLIP', 'VAE'],
+  DualCLIPLoader: ['CLIP'],
+  CLIPLoader: ['CLIP'],
+  VAELoader: ['VAE'],
+  CLIPTextEncode: ['CONDITIONING'],
+  ConditioningZeroOut: ['CONDITIONING'],
+  FluxGuidance: ['CONDITIONING'],
+  EmptySD3LatentImage: ['LATENT'],
+  EmptyFlux2LatentImage: ['LATENT'],
+  EmptyLatentImage: ['LATENT'],
+  KSampler: ['LATENT'],
+  VAEDecode: ['IMAGE'],
+  VAEEncode: ['LATENT'],
+  LoadImage: ['IMAGE', 'MASK'],
+  ImageScale: ['IMAGE'],
+  RepeatLatentBatch: ['LATENT'],
+  LoraLoader: ['MODEL', 'CLIP'],
+  LoraLoaderModelOnly: ['MODEL'],
+  TextEncodeQwenImage21: ['CONDITIONING', 'CONDITIONING', 'LATENT'],
+  KSamplerSelect: ['SAMPLER'],
+}))
+  if (schema[name]) schema[name].output = output;
 const mock = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const send = (body, status = 200) => {

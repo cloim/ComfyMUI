@@ -9,6 +9,7 @@ import {
   qualityProfiles,
   type ModelFamily,
   type QualityIssue,
+  profilePreferences,
 } from './generation-profiles';
 export type { ModelFamily, QualityRecommendation, QualityIssue } from './generation-profiles';
 // The family folder a download is saved in, keeping a spelling the server already uses.
@@ -156,12 +157,12 @@ export type ModelEntry = {
   format: string;
 };
 
-export function inferFamily(name: string): ModelFamily | null {
+export function inferFamily(name: string, includeAutomatic = true): ModelFamily | null {
   const n = name.replaceAll('\\', '/').toLowerCase();
   const automatic = families.find((f) =>
     f.automatic?.models.some((m) => m.name.replaceAll('\\', '/').toLowerCase() === n),
   );
-  if (automatic) return automatic.id;
+  if (includeAutomatic && automatic) return automatic.id;
   const fluxVersion = /flux[ ._-]?(\d+)/.exec(n)?.[1];
   if (/klein/.test(n) || (fluxVersion && fluxVersion !== '1')) return null;
   return (
@@ -203,6 +204,7 @@ export function catalog(
   info: ObjectInfo | null,
   assignments: FamilyAssignments = {},
   modelOrder: string[] = [],
+  includeDisabled = false,
 ): ModelEntry[] {
   const entries: ModelEntry[] = [];
   const seen = new Set<string>();
@@ -219,8 +221,11 @@ export function catalog(
   );
   for (const source of [...modelSources, ...automaticSources])
     for (const name of comboOptions(info, source.loader, source.field)) {
-      const family = assetFamily('model', name, assignments);
-      if (!family) continue;
+      const assigned = assignments['model:' + name];
+      const family = families.some((f) => f.id === assigned)
+        ? assigned
+        : inferFamily(name, false) || assetFamily('model', name, assignments);
+      if (!family || (!includeDisabled && generationProfile(family).enabled === false)) continue;
       // LTX files are diffusion-only; a shared checkpoints path must not load them as checkpoints.
       if (
         isVideoFamily(family) &&
@@ -245,6 +250,25 @@ export function catalog(
         format: source.format,
       });
     }
+  for (const profile of families.filter((f) => f.automatic && f.enabled !== false)) {
+    const p = profile.automatic!;
+    const input = p.bindings.find((b) => b.key === 'model')?.input;
+    if (!input) continue;
+    for (const model of p.models) {
+      if (
+        !comboOptions(info, model.loader, input).includes(model.name) ||
+        entries.some((e) => e.family === p.id && e.name === model.name && e.loader === model.loader)
+      )
+        continue;
+      entries.push({
+        id: `${p.id}:${model.loader}:${model.name}`,
+        name: model.name,
+        loader: model.loader,
+        family: p.id,
+        format: /gguf/i.test(model.loader) ? 'GGUF' : 'Diffusion',
+      });
+    }
+  }
   return sortModelEntries(entries, modelOrder);
 }
 export function unrecognizedModels(
@@ -456,6 +480,7 @@ export function selectModel(
           denoise: 1,
         }
       : {}),
+    ...(!same ? profilePreferences[entry.family]?.defaults : {}),
   };
 }
 export function selectedEntry(
@@ -464,7 +489,10 @@ export function selectedEntry(
   assignments: FamilyAssignments = {},
 ): ModelEntry | undefined {
   return catalog(info, assignments).find(
-    (e) => e.name === s.model && e.loader === (s.modelLoader || 'CheckpointLoaderSimple'),
+    (e) =>
+      e.name === s.model &&
+      e.loader === (s.modelLoader || 'CheckpointLoaderSimple') &&
+      e.family === s.architecture,
   );
 }
 export function validateSelection(

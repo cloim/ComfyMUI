@@ -109,6 +109,7 @@ export function IconButton({
   label,
   onClick,
   disabled = false,
+  busy = false,
   danger = false,
   pressed,
   className = '',
@@ -117,6 +118,7 @@ export function IconButton({
   label: string;
   onClick: () => void;
   disabled?: boolean;
+  busy?: boolean;
   danger?: boolean;
   // Set for toggle buttons; exposes the on/off state to assistive tech.
   pressed?: boolean;
@@ -147,7 +149,8 @@ export function IconButton({
         aria-label={label}
         aria-pressed={pressed}
         aria-describedby={anchor ? id : undefined}
-        disabled={disabled}
+        disabled={disabled || busy}
+        aria-busy={busy || undefined}
         onPointerEnter={(e) => {
           if (e.pointerType === 'mouse') setAnchor(e.currentTarget);
         }}
@@ -160,7 +163,11 @@ export function IconButton({
         }}
         className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-40 ${pressed ? 'bg-ink text-lime hover:bg-ink/90' : danger ? 'text-red-700 hover:bg-red-50' : 'text-ink/70 hover:bg-black/5'} ${className}`}
       >
-        <Icon size={16} aria-hidden="true" />
+        {busy ? (
+          <LoaderCircle size={16} className="animate-spin" aria-hidden="true" />
+        ) : (
+          <Icon size={16} aria-hidden="true" />
+        )}
       </button>
       {rect &&
         createPortal(

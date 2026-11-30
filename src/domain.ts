@@ -58,6 +58,7 @@ export type Generation = {
   fps?: number;
   audio?: boolean;
   frameStrength?: number;
+  referenceStrength?: number;
   // The first frame lives on the ComfyUI server that stored or received it.
   firstFrame?: { base: string; image: ImageRef } | null;
   // Person lock pins a reference (the first frame unless identityImage is set) to later frames.
@@ -381,6 +382,11 @@ export function randomSeed() {
   return Math.floor(Math.random() * 2 ** 48);
 }
 export function validateGeneration(s: Generation) {
+  if (
+    s.referenceStrength !== undefined &&
+    (!Number.isFinite(s.referenceStrength) || s.referenceStrength < 0 || s.referenceStrength > 1)
+  )
+    throw new Error('참조 이미지 강도는 0~1 사이로 입력해 주세요');
   if (s.automaticProfile?.id === s.architecture && !families.some((f) => f.id === s.architecture))
     registerAutomaticProfiles([s.automaticProfile]);
   for (const [key, min, max, integer] of [
@@ -699,6 +705,32 @@ export function buildWorkflow(s: Generation): Workflow {
         w['5'].inputs.latent_image = ['52', 0];
       }
     }
+  }
+  if (s.editSource && !s.upscale && s.referenceStrength !== undefined) {
+    if (s.architecture !== 'qwen21') {
+      w['50'] = { class_type: 'LoadImage', inputs: { image: annotatedImage(s.editSource) } };
+      w['51'] = {
+        class_type: 'ImageScale',
+        inputs: {
+          image: ['50', 0],
+          upscale_method: 'lanczos',
+          width: s.width,
+          height: s.height,
+          crop: 'center',
+        },
+      };
+      w['52'] = { class_type: 'VAEEncode', inputs: { pixels: ['51', 0], vae: ['9', 0] } };
+      w['5'].inputs.latent_image = ['52', 0];
+      if (s.batch > 1) {
+        w['53'] = {
+          class_type: 'RepeatLatentBatch',
+          inputs: { samples: ['52', 0], amount: s.batch },
+        };
+        w['5'].inputs.latent_image = ['53', 0];
+      }
+      delete w['4'];
+    }
+    w['5'].inputs.denoise = 1 - s.referenceStrength;
   }
   if (s.upscale) return withUpscale(w, s, s.upscale);
   return s.finish && !isPhotoEdit(s) ? withFinish(w, s, s.finish) : w;

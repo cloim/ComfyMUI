@@ -1,4 +1,5 @@
 import type { Generation } from './domain';
+import type { ProfilePreference } from './automatic-profile';
 import {
   buildLtxWorkflow,
   validateVideo,
@@ -172,6 +173,7 @@ const builtinProfiles = [
 ] as const;
 export type ModelFamily = (typeof builtinProfiles)[number]['id'] | `auto:${string}`;
 export type GenerationProfile = {
+  enabled?: boolean;
   id: ModelFamily;
   label: string;
   folder: string;
@@ -204,6 +206,7 @@ export type GenerationProfile = {
   automatic?: AutomaticProfile;
 };
 export const generationProfiles: GenerationProfile[] = [...builtinProfiles];
+export const profilePreferences: Record<string, ProfilePreference> = {};
 export function generationProfile(family: ModelFamily) {
   return generationProfiles.find((profile) => profile.id === family) || generationProfiles[0];
 }
@@ -264,14 +267,34 @@ export function registerAutomaticProfiles(profiles: AutomaticProfile[]) {
     else generationProfiles.push(profile);
     qualityProfiles[p.id] = {
       ...p.defaults,
-      badge: '공식 템플릿 자동 등록',
-      reason: '설치된 모델과 공식 템플릿의 기본 설정을 연결했어요',
+      badge: p.origin === 'custom' ? '사용자 프로필' : '공식 템플릿 자동 등록',
+      reason:
+        p.origin === 'custom'
+          ? '프로필에 저장한 기본 설정을 사용해요'
+          : '설치된 모델과 공식 템플릿의 기본 설정을 연결했어요',
     };
   }
 }
-export function replaceAutomaticProfiles(profiles: AutomaticProfile[]) {
+export function replaceAutomaticProfiles(
+  profiles: AutomaticProfile[],
+  preferences: Record<string, ProfilePreference> = {},
+) {
   for (let i = generationProfiles.length - 1; i >= 0; i--)
     if (generationProfiles[i].automatic) generationProfiles.splice(i, 1);
+  for (const key of Object.keys(profilePreferences)) delete profilePreferences[key];
+  Object.assign(profilePreferences, preferences);
+  for (const original of builtinProfiles) {
+    const pref = preferences[original.id] || {};
+    const index = generationProfiles.findIndex((f) => f.id === original.id);
+    generationProfiles[index] = {
+      ...original,
+      enabled: pref.enabled !== false,
+      label: pref.label || original.label,
+      steps: pref.defaults?.steps ?? original.steps,
+      cfg: pref.defaults?.cfg ?? original.cfg,
+    };
+    qualityProfiles[original.id] = { ...builtinQuality[original.id], ...pref.defaults };
+  }
   registerAutomaticProfiles(profiles);
 }
 
@@ -342,6 +365,7 @@ export const qualityProfiles: Record<ModelFamily, QualityRecommendation> = {
   },
 };
 
+const builtinQuality = structuredClone(qualityProfiles);
 export type QualityIssue = {
   id: string;
   title: string;

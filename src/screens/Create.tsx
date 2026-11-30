@@ -104,11 +104,13 @@ export default function Create() {
     setSettings,
     info,
     familyAssignments,
+    referenceAttached,
   } = useStudioSelector((state) => ({
     settings: state.settings,
     setSettings: state.setSettings,
     info: state.info,
     familyAssignments: state.familyAssignments,
+    referenceAttached: state.referenceAttached,
   }));
   const promptTextareaRef = useRef<HTMLTextAreaElement>(null);
   const negativeTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -133,6 +135,11 @@ export default function Create() {
   }, [s.batch, s.workflow]);
   const video = isVideoFamily(s.architecture);
   const profile = generationProfile(s.architecture);
+  const referenceStrengthSupported = !profile.automatic
+    ? !video || Boolean(profile.videoControls?.frameStrength)
+    : !video &&
+      profile.automatic.bindings.some((b) => b.key === 'photo') &&
+      profile.automatic.bindings.some((b) => b.key === 'denoise');
   const ratios = video
     ? profile.videoControls!.sizes
     : [
@@ -361,6 +368,29 @@ export default function Create() {
                 />
               </div>
             </div>
+            {(referenceAttached || s.editSource) &&
+              (!video || !s.firstFrame) &&
+              (referenceStrengthSupported ? (
+                <div className="mt-3">
+                  <Numeric
+                    label="참조 이미지 강도"
+                    value={video ? (s.frameStrength ?? 1) : (s.referenceStrength ?? 0.65)}
+                    onChange={(value) =>
+                      patch(video ? { frameStrength: value } : { referenceStrength: value })
+                    }
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    help="값이 높을수록 첨부한 사진의 형태와 구성을 더 유지해요"
+                  />
+                </div>
+              ) : (
+                <p className="mt-3 text-2xs text-muted">
+                  {profile.automatic && !profile.automatic.bindings.some((b) => b.key === 'photo')
+                    ? '이 프로필은 사진 입력 연결이 필요해요'
+                    : '이 모델의 참조 이미지 강도는 고정돼 있어요'}
+                </p>
+              ))}
             {video ? <VideoSettings /> : !profile.automatic && <ImageExtras />}
             <GenerationSettings />
           </Section>
@@ -862,10 +892,12 @@ function GenerationSettings() {
     settings: s,
     setSettings,
     info,
+    referenceAttached,
   } = useStudioSelector((state) => ({
     settings: state.settings,
     setSettings: state.setSettings,
     info: state.info,
+    referenceAttached: state.referenceAttached,
   }));
   const patch = (v: Partial<Generation>) => setSettings((prev) => ({ ...prev, ...v }));
   const prof = qualityProfiles[s.architecture] || qualityProfiles.flux;
@@ -1022,6 +1054,8 @@ function GenerationSettings() {
         )}
       </div>
       {!video &&
+        !referenceAttached &&
+        !s.editSource &&
         (!profile.automatic || profile.automatic.bindings.some((b) => b.key === 'denoise')) && (
           <Numeric
             label="Denoise"
@@ -1061,9 +1095,6 @@ function GenerationSettings() {
             </>
           }
         />
-        <p className="mt-1.5 text-2xs text-muted">
-          새로운 Seed를 켜면 생성 시 무작위 값으로 바뀌어요
-        </p>
       </div>
     </div>
   );

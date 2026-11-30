@@ -58,7 +58,6 @@ import {
   assistInstruction,
   buildAssistWorkflow,
   NO_TEXT_ENCODER,
-  fitImageSize,
   runAssist,
   type AssistMode,
 } from './assist';
@@ -373,12 +372,18 @@ function useStudioState() {
   // Bumped when a model or LoRA download lands so library screens reload.
   const [libraryRevision, setLibraryRevision] = useState(0);
   const [info, setInfo] = useState<ObjectInfo | null>(null);
+  const [referenceAttached, setReferenceAttached] = useState(false);
   const [automaticProfiles, setAutomaticProfiles] = useState<AutomaticProfileStatus>({
     profiles: [],
     pending: [],
     scanning: false,
     error: '',
   });
+  const applyProfileStatus = useCallback((status: AutomaticProfileStatus) => {
+    replaceAutomaticProfiles(status.profiles, status.preferences);
+    setAutomaticProfiles(status);
+    setInfo((current) => (current ? { ...current } : current));
+  }, []);
   const [connectionState, setConnectionState] = useState<'connecting' | 'connected' | 'error'>(
     'connecting',
   );
@@ -550,7 +555,8 @@ function useStudioState() {
         const next = JSON.stringify(status);
         if (next !== fingerprint) {
           fingerprint = next;
-          if (!status.scanning && status.ready !== false) replaceAutomaticProfiles(status.profiles);
+          if ((!status.scanning || status.entries) && status.ready !== false)
+            replaceAutomaticProfiles(status.profiles, status.preferences);
           setAutomaticProfiles(status);
           const profileNext = JSON.stringify(status.profiles);
           if (profileNext !== profileFingerprint) {
@@ -1053,34 +1059,29 @@ function useStudioState() {
           })
         : idea.trim();
       const next: Generation = { ...start, workflow: null, upscale: null, positive: text };
+      if (photo && !isVideoFamily(entry.family))
+        next.referenceStrength = start.referenceStrength ?? 0.65;
       delete next.editReferences;
       delete next.firstFrame;
       delete next.identityImage;
       if (!photo) next.identityLock = false;
-      if (mode === 'edit' && image) next.editSource = image;
+      if ((mode === 'edit' || mode === 'remake') && image) next.editSource = image;
       else delete next.editSource;
       if (automatic && image && mode === 'remake') next.editSource = image;
-      if (photo && (mode === 'remake' || mode === 'edit'))
-        Object.assign(next, fitImageSize(photo.width, photo.height));
-      if (automatic) {
-        next.width = Math.max(64, Math.round(next.width / automatic.multiple) * automatic.multiple);
-        next.height = Math.max(
-          64,
-          Math.round(next.height / automatic.multiple) * automatic.multiple,
-        );
-      }
       if (mode === 'motion' && photo && image) {
-        // Long sides above 1280px take minutes on an 8GB GPU, so photos are scaled to that.
-        const k = Math.min(1, 1280 / Math.max(photo.width, photo.height));
-        Object.assign(
-          next,
-          generationProfile(entry.family).videoControls!.fit(photo.width * k, photo.height * k),
-        );
         next.firstFrame = { base: connection.base, image };
       }
       setSettings(next);
-      if (count <= 1) return await generate(next);
-      await enqueueBatch(count, next);
+      const multiple = generationProfile(entry.family).multiple;
+      const requestSettings = photo
+        ? {
+            ...next,
+            width: Math.max(64, Math.round(next.width / multiple) * multiple),
+            height: Math.max(64, Math.round(next.height / multiple) * multiple),
+          }
+        : next;
+      if (count <= 1) return await generate(requestSettings);
+      await enqueueBatch(count, requestSettings);
       return true;
     } catch (error) {
       if ((error as Error).name !== 'AbortError') notify((error as Error).message);
@@ -1633,6 +1634,9 @@ function useStudioState() {
     reconnect,
     refreshModels,
     automaticProfiles,
+    applyProfileStatus,
+    referenceAttached,
+    setReferenceAttached,
     connect,
     notice,
     notify,

@@ -56,6 +56,66 @@ const helperRequest = (page: Page) =>
       r.postDataJSON()?.prompt?.['3']?.class_type === 'TextGenerate',
   );
 
+test('첨부 사진의 크기와 참조 강도를 설정하고 새로고침 후 사진을 복원한다', async ({ page }) => {
+  await connect(page);
+  await page
+    .getByLabel('시작할 사진 선택')
+    .setInputFiles({ name: 'reference.png', mimeType: 'image/png', buffer: png(640, 832) });
+  await expect(page.getByLabel('너비', { exact: true })).toHaveValue('640');
+  await expect(page.getByLabel('높이', { exact: true })).toHaveValue('832');
+  await page.getByLabel('참조 이미지 강도', { exact: true }).fill('0.8');
+  await page.getByLabel('참조 이미지 강도', { exact: true }).blur();
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        return new Promise<boolean>((resolve) => {
+          const req = indexedDB.open('comfymui-db');
+          req.onsuccess = () => {
+            const tx = req.result.transaction('keyval');
+            const read = tx.objectStore('keyval').get('cm-create-attachment');
+            read.onsuccess = () => resolve(Boolean(read.result));
+          };
+        });
+      }),
+    )
+    .toBe(true);
+  await page.reload();
+  await expect(page.getByAltText('넣은 사진')).toBeVisible();
+  await expect(page.getByLabel('너비', { exact: true })).toHaveValue('640');
+  await expect(page.getByLabel('높이', { exact: true })).toHaveValue('832');
+  await expect(page.getByLabel('참조 이미지 강도', { exact: true })).toHaveValue('0.8');
+  await expect(page.getByText('새로운 Seed를 켜면 생성 시 무작위 값으로 바뀌어요')).toHaveCount(0);
+  await page.getByLabel('만들고 싶은 것').fill('맑은 항구');
+  const sent = page.waitForRequest(
+    (r) => r.url().endsWith('/prompt') && Boolean(r.postDataJSON()?.prompt?.['7']),
+  );
+  await page.getByTestId('generate').click();
+  const graph = (await sent).postDataJSON().prompt;
+  expect(graph['52'].class_type).toBe('VAEEncode');
+  expect(graph['5'].inputs.denoise).toBeCloseTo(0.2);
+  await expect(page.getByTestId('generate')).toBeEnabled();
+  await page.getByRole('button', { name: '사진 빼기' }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          new Promise<boolean>((resolve) => {
+            const req = indexedDB.open('comfymui-db');
+            req.onsuccess = () => {
+              const read = req.result
+                .transaction('keyval')
+                .objectStore('keyval')
+                .get('cm-create-attachment');
+              read.onsuccess = () => resolve(Boolean(read.result));
+            };
+          }),
+      ),
+    )
+    .toBe(false);
+  await page.reload();
+  await expect(page.getByAltText('넣은 사진')).toHaveCount(0);
+});
+
 test('만들기 배치와 접힘 상태, 사진 확대를 모바일과 PC에서 확인한다', async ({ page }) => {
   await connect(page);
   const model = page.getByRole('heading', { name: '모델', exact: true });
@@ -75,6 +135,14 @@ test('만들기 배치와 접힘 상태, 사진 확대를 모바일과 PC에서 
   ).toHaveCount(0);
   await expect(page.getByPlaceholder(/한국어도 좋아요/)).toHaveCount(0);
   await prompt.locator('summary').click();
+  const modelPadding = await model.evaluate((heading) => {
+    const section = heading.closest('section')!;
+    const box = section.getBoundingClientRect();
+    const top = section.firstElementChild!.getBoundingClientRect();
+    const bottom = section.lastElementChild!.getBoundingClientRect();
+    return { top: top.top - box.top, bottom: box.bottom - bottom.bottom };
+  });
+  expect(Math.abs(modelPadding.top - modelPadding.bottom)).toBeLessThanOrEqual(1);
   await expect(page.getByLabel('프롬프트 요소')).toHaveCount(0);
   await expect(
     page.getByRole('button', { name: /고급 설정|프롬프트 조합|API 워크플로/ }),
@@ -187,8 +255,8 @@ test('Qwen 2.1을 선택한 상태에서 첨부한 사진을 편집 원본으로
     'Change the hair to platinum blonde; keep the face, pose and background.',
   );
   expect(body.prompt['50'].inputs.image).toBe(assist.prompt['2'].inputs.image);
-  // The size follows the photo at about one megapixel.
-  expect(body.prompt['51'].inputs).toMatchObject({ width: 896, height: 1216 });
+  // Keep the photo's dimensions in the form and align only the submitted latent grid.
+  expect(body.prompt['51'].inputs).toMatchObject({ width: 608, height: 800 });
   await expect(page.getByRole('combobox', { name: '모델 계열' })).toHaveValue('qwen21');
   await expect(page.getByAltText('고칠 사진')).toBeVisible();
   await page.getByRole('button', { name: '사진 고치기 해제' }).click();

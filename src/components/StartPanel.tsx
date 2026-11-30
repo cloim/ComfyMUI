@@ -4,9 +4,11 @@ import { useStudioSelector } from '../studio';
 import { assistEncoder } from '../assist';
 import { selectedEntry } from '../models';
 import { IconButton, Modal, Section, Spinner } from './ui';
+import { idbGet, idbSet } from '../storage';
 
 type Photo = { file: File; url: string; width: number; height: number };
 const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const PHOTO_KEY = 'cm-create-attachment';
 async function readPhoto(file: File): Promise<Photo> {
   if (!PHOTO_TYPES.includes(file.type) || file.size > 20 * 1024 * 1024)
     throw new Error('20MB 이하의 JPG, PNG 또는 WebP 사진을 넣어 주세요');
@@ -28,6 +30,8 @@ export function StartPanel() {
     info,
     familyAssignments,
     settings,
+    setSettings,
+    setReferenceAttached,
     online,
     busy,
     generate,
@@ -39,6 +43,8 @@ export function StartPanel() {
     info: s.info,
     familyAssignments: s.familyAssignments,
     settings: s.settings,
+    setSettings: s.setSettings,
+    setReferenceAttached: s.setReferenceAttached,
     online: s.online,
     busy: s.busy,
     generate: s.generate,
@@ -55,8 +61,37 @@ export function StartPanel() {
   const countValue = Number(countText);
   const count = Number.isFinite(countValue) ? Math.max(1, Math.round(countValue)) : 1;
   const architecture = settings.architecture;
+  useEffect(() => {
+    setReferenceAttached(Boolean(photo));
+    return () => setReferenceAttached(false);
+  }, [photo, setReferenceAttached]);
   const [dragging, setDragging] = useState(false);
   const abort = useRef<AbortController | null>(null);
+  const photoRevision = useRef(0);
+  const photoWrites = useRef(Promise.resolve());
+  useEffect(() => {
+    if (photo) setSettings((prev) => ({ ...prev, width: photo.width, height: photo.height }));
+  }, [architecture]);
+  useEffect(() => {
+    let stopped = false;
+    const revision = photoRevision.current;
+    void idbGet<{ file: Blob; name: string; lastModified: number } | null>(PHOTO_KEY)
+      .then(async (saved) => {
+        if (!saved || stopped || revision !== photoRevision.current) return;
+        const restored = await readPhoto(
+          new File([saved.file], saved.name, {
+            type: saved.file.type,
+            lastModified: saved.lastModified,
+          }),
+        );
+        if (stopped || revision !== photoRevision.current) URL.revokeObjectURL(restored.url);
+        else setPhoto(restored);
+      })
+      .catch(() => notify('보관한 사진을 다시 첨부해 주세요'));
+    return () => {
+      stopped = true;
+    };
+  }, []);
   useEffect(() => () => abort.current?.abort(), []);
   useEffect(() => () => void (photo && URL.revokeObjectURL(photo.url)), [photo]);
 
@@ -72,12 +107,41 @@ export function StartPanel() {
 
   async function addPhoto(file: File | undefined) {
     if (!file) return;
+    const revision = ++photoRevision.current;
     try {
       const next = await readPhoto(file);
+      if (revision !== photoRevision.current) {
+        URL.revokeObjectURL(next.url);
+        return;
+      }
       setPhoto(next);
+      setSettings((prev) => ({
+        ...prev,
+        width: next.width,
+        height: next.height,
+        referenceStrength: prev.referenceStrength ?? 0.65,
+      }));
+      photoWrites.current = photoWrites.current
+        .catch(() => {})
+        .then(() =>
+          idbSet(PHOTO_KEY, {
+            file: next.file,
+            name: next.file.name,
+            lastModified: next.file.lastModified,
+          }),
+        );
+      await photoWrites.current;
     } catch (e) {
       notify((e as Error).message);
     }
+  }
+  function removePhoto() {
+    photoRevision.current++;
+    setPhoto(null);
+    setPreview(false);
+    setSettings((prev) => ({ ...prev, firstFrame: null, editSource: undefined }));
+    photoWrites.current = photoWrites.current.catch(() => {}).then(() => idbSet(PHOTO_KEY, null));
+    void photoWrites.current.catch(() => notify('사진 보관함의 저장 공간을 확인해 주세요'));
   }
   async function run() {
     if (!ready || working) return;
@@ -145,7 +209,7 @@ export function StartPanel() {
                 icon={X}
                 label="사진 빼기"
                 className="absolute -right-2 -top-2 h-7 w-7 rounded-full border border-line bg-white shadow-sm"
-                onClick={() => setPhoto(null)}
+                onClick={removePhoto}
               />
             </div>
           ) : (
