@@ -1,4 +1,4 @@
-import { request } from './api';
+import { request, cancelPrompt } from './api';
 import {
   annotatedImage,
   newId,
@@ -169,38 +169,50 @@ export async function runAssist(
   { signal, timeout = 240000 }: { signal?: AbortSignal; timeout?: number } = {},
 ): Promise<string> {
   const id = newId();
-  await request(base, '/prompt', {
-    method: 'POST',
-    signal,
-    body: JSON.stringify({
-      prompt: workflow,
-      prompt_id: id,
-      client_id: `comfymui-assist-${id}`,
-      front: true,
-    }),
-  });
-  const started = Date.now();
-  while (Date.now() - started < timeout) {
-    await new Promise((resolve) => setTimeout(resolve, 800));
-    if (signal?.aborted) throw new DOMException('cancelled', 'AbortError');
-    const history = await request<AssistHistory>(base, `/history/${encodeURIComponent(id)}`, {
+  let completed = false;
+  try {
+    await request(base, '/prompt', {
+      method: 'POST',
       signal,
-    }).catch(() => ({}) as AssistHistory);
-    const item = history[id];
-    if (!item) continue;
-    if (item.status?.status_str === 'error') {
-      const error = item.status.messages?.find(([type]) => type === 'execution_error')?.[1];
-      throw new Error(
-        `프롬프트를 쓰지 못했어요${error?.exception_message ? `: ${String(error.exception_message).trim()}` : ''}`,
-      );
+      body: JSON.stringify({
+        prompt: workflow,
+        prompt_id: id,
+        client_id: `comfymui-assist-${id}`,
+        front: true,
+      }),
+    });
+    const started = Date.now();
+    while (Date.now() - started < timeout) {
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      if (signal?.aborted) throw new DOMException('cancelled', 'AbortError');
+      const history = await request<AssistHistory>(base, `/history/${encodeURIComponent(id)}`, {
+        signal,
+      }).catch(() => ({}) as AssistHistory);
+      const item = history[id];
+      if (!item) continue;
+      if (item.status?.status_str === 'error') {
+        const error = item.status.messages?.find(([type]) => type === 'execution_error')?.[1];
+        throw new Error(
+          `프롬프트를 쓰지 못했어요${error?.exception_message ? `: ${String(error.exception_message).trim()}` : ''}`,
+        );
+      }
+      if (item.status?.completed) {
+        const text = cleanAssistText(item.outputs?.['4']?.text?.[0] || '');
+        if (!text) throw new Error('프롬프트를 쓰지 못했어요. 다시 시도해 주세요');
+        completed = true;
+        return text;
+      }
     }
-    if (item.status?.completed) {
-      const text = cleanAssistText(item.outputs?.['4']?.text?.[0] || '');
-      if (!text) throw new Error('프롬프트를 쓰지 못했어요. 다시 시도해 주세요');
-      return text;
+    throw new Error('프롬프트 작성이 너무 오래 걸려요. 서버 대기열을 확인해 주세요');
+  } finally {
+    if (!completed) {
+      try {
+        await cancelPrompt(base, id);
+      } catch (error) {
+        if (signal?.aborted) throw error;
+      }
     }
   }
-  throw new Error('프롬프트 작성이 너무 오래 걸려요. 서버 대기열을 확인해 주세요');
 }
 
 // A size close to about one megapixel with the photo's aspect ratio, in multiples of 32.

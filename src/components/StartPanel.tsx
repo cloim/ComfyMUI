@@ -255,6 +255,18 @@ export function StartPanel() {
           </p>
         )}
         <div className="flex flex-wrap items-center justify-end gap-2">
+          {working && !busy && (
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => {
+                abort.current?.abort();
+                notify('생성 준비를 취소하고 있어요');
+              }}
+            >
+              준비 취소
+            </button>
+          )}
           <p aria-live="polite" className="min-w-0 flex-1 text-2xs leading-relaxed text-muted">
             {working &&
               (assist ? '프롬프트를 쓰고 생성 요청을 보내고 있어요' : '생성 요청을 보내고 있어요')}

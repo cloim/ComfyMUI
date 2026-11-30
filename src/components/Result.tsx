@@ -123,7 +123,7 @@ export function Result({
     running: isVideo ? '영상을 만들고 있어요' : '이미지를 만들고 있어요',
     complete: '생성 완료',
     error: '생성을 다시 확인해 주세요',
-    cancelled: '대기 취소됨',
+    cancelled: '생성 취소됨',
   };
   return (
     <div className={`flex min-w-0 flex-col ${compact ? '' : 'gap-3.5'}`}>
@@ -289,7 +289,7 @@ export function Result({
                 </span>
               )}
             </div>
-            {job!.status === 'queued' && (
+            {['queued', 'running'].includes(job!.status) && (
               <button
                 disabled={cancelling}
                 className="btn-secondary mt-1"
@@ -302,7 +302,8 @@ export function Result({
                   }
                 }}
               >
-                {cancelling && <Spinner />}대기 취소
+                {cancelling && <Spinner />}
+                {job!.status === 'running' ? '생성 취소' : '대기 취소'}
               </button>
             )}
             {job!.error && (

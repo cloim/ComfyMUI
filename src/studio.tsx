@@ -46,6 +46,7 @@ import {
   websocketUrl,
   imageUrl,
   ApiError,
+  cancelPrompt,
   type Queue,
   type HistoryItem,
 } from './api';
@@ -770,7 +771,7 @@ function useStudioState() {
           }
           if (type === 'execution_error' || type === 'execution_interrupted')
             updateJob(j.id, {
-              status: 'error',
+              status: type === 'execution_interrupted' ? 'cancelled' : 'error',
               error: String(data.exception_message || '서버에서 생성이 중단되었습니다'),
             });
         } catch {
@@ -1059,6 +1060,7 @@ function useStudioState() {
           })
         : idea.trim();
       const next: Generation = { ...start, workflow: null, upscale: null, positive: text };
+      if (signal?.aborted) throw new DOMException('요청을 취소했어요', 'AbortError');
       if (photo && !isVideoFamily(entry.family))
         next.referenceStrength = start.referenceStrength ?? 0.65;
       delete next.editReferences;
@@ -1405,23 +1407,14 @@ function useStudioState() {
   }
   async function cancel(j: Job) {
     try {
-      const q = await request<Queue>(j.base, '/queue');
-      if (q.queue_running.some((row) => row[1] === j.id)) {
-        notify('이미 실행 중인 작업입니다. 다른 사용자 보호를 위해 전역 중단은 사용하지 않아요');
-        return;
-      }
-      if (!q.queue_pending.some((row) => row[1] === j.id)) {
+      if (!(await cancelPrompt(j.base, j.id))) {
         notify('작업 상태가 변경되었습니다. 잠시 후 기록을 확인해 주세요');
         return;
       }
-      await request(j.base, '/queue', { method: 'POST', body: JSON.stringify({ delete: [j.id] }) });
-      const after = await request<Queue>(j.base, '/queue');
-      if (after.queue_running.some((row) => row[1] === j.id)) {
-        notify('취소 직전에 실행이 시작되었습니다');
-        return;
-      }
-      updateJob(j.id, { status: 'cancelled' });
-      notify('대기 중인 요청을 취소했어요');
+      updateJob(j.id, { status: 'cancelled', error: undefined });
+      notify(
+        j.status === 'running' ? '진행 중인 생성을 취소했어요' : '대기 중인 요청을 취소했어요',
+      );
     } catch (e) {
       notify((e as Error).message);
     }

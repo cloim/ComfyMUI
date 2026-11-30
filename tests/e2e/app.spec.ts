@@ -121,7 +121,7 @@ test('server validation errors and queued-only cancellation', async ({ page }) =
   await page.getByTestId('generate').click();
   await expect(page.getByRole('button', { name: '대기 취소', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '대기 취소', exact: true }).click();
-  await expect(page.getByText('대기 취소됨', { exact: true })).toBeVisible();
+  await expect(page.getByText('생성 취소됨', { exact: true })).toBeVisible();
 });
 test('pending jobs resume after reload, execution errors recover and cross-origin calls are rejected', async ({
   page,
@@ -134,7 +134,7 @@ test('pending jobs resume after reload, execution errors recover and cross-origi
   await page.reload();
   await expect(page.getByRole('button', { name: '대기 취소', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '대기 취소', exact: true }).click();
-  await expect(page.getByText('대기 취소됨', { exact: true })).toBeVisible();
+  await expect(page.getByText('생성 취소됨', { exact: true })).toBeVisible();
   await page.locator('summary').filter({ hasText: '프롬프트' }).click();
   await page.getByLabel('그리고 싶은 장면', { exact: true }).fill('execution-error');
   await page.getByTestId('generate').click();

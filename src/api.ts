@@ -45,6 +45,7 @@ export async function request<T>(
       cache: 'no-store',
     });
   } catch {
+    if (init?.signal?.aborted) throw new DOMException('요청을 취소했어요', 'AbortError');
     throw new ApiError(
       '서버에 연결할 수 없습니다. 주소와 네트워크, CORS 설정을 확인하고 다시 시도해 주세요',
     );
@@ -188,6 +189,28 @@ export type Queue = {
   queue_running: [number, string, ...unknown[]][];
   queue_pending: [number, string, ...unknown[]][];
 };
+export async function cancelPrompt(base: string, id: string): Promise<boolean> {
+  if (!id) throw new Error('취소할 작업을 선택해 주세요');
+  try {
+    const response = await request<{ cancelled: boolean }>(
+      base,
+      `/api/jobs/${encodeURIComponent(id)}/cancel`,
+      { method: 'POST', body: '{}' },
+    );
+    return response.cancelled === true;
+  } catch (error) {
+    if (!(error instanceof ApiError) || ![404, 405].includes(error.status)) throw error;
+    const queue = await request<Queue>(base, '/queue');
+    if (queue.queue_running.some((row) => row[1] === id))
+      throw new Error('실행 중 취소를 지원하는 ComfyUI 버전으로 업데이트해 주세요');
+    if (!queue.queue_pending.some((row) => row[1] === id)) return false;
+    await request(base, '/queue', { method: 'POST', body: JSON.stringify({ delete: [id] }) });
+    const after = await request<Queue>(base, '/queue');
+    if (after.queue_running.some((row) => row[1] === id))
+      throw new Error('작업이 실행 단계로 바뀌었어요. ComfyUI 업데이트 후 취소할 수 있어요');
+    return !after.queue_pending.some((row) => row[1] === id);
+  }
+}
 function imageParams(ref: ImageRef) {
   const params = new URLSearchParams({
     filename: ref.filename,

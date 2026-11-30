@@ -44,6 +44,7 @@ describe('actionable job recovery', () => {
   });
   it('recognizes memory, missing asset and connection errors', () => {
     expect(classifyJobError('CUDA out of memory')).toBe('memory');
+    expect(classifyJobError('HostBuffer.read_file_slice failed')).toBe('memory');
     expect(classifyJobError('Value not in list: model')).toBe('model');
     expect(classifyJobError('서버에 연결할 수 없습니다')).toBe('connection');
     expect(classifyJobError('unexpected exception')).toBe('unknown');

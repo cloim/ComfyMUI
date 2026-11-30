@@ -752,28 +752,31 @@ const mock = createServer(async (req, res) => {
             }
           }, 800);
         } else {
-          setTimeout(() => {
-            const j = jobs.get(id);
-            if (j && !j.cancelled) {
-              j.wsCompleted = true;
-              for (const ws of wsClients) {
-                safeSend(
-                  ws,
-                  JSON.stringify({
-                    type: 'executing',
-                    data: { node: null, prompt_id: id },
-                  }),
-                );
-                safeSend(
-                  ws,
-                  JSON.stringify({
-                    type: 'executed',
-                    data: { node: '7', prompt_id: id, output: {} },
-                  }),
-                );
+          setTimeout(
+            () => {
+              const j = jobs.get(id);
+              if (j && !j.cancelled) {
+                j.wsCompleted = true;
+                for (const ws of wsClients) {
+                  safeSend(
+                    ws,
+                    JSON.stringify({
+                      type: 'executing',
+                      data: { node: null, prompt_id: id },
+                    }),
+                  );
+                  safeSend(
+                    ws,
+                    JSON.stringify({
+                      type: 'executed',
+                      data: { node: '7', prompt_id: id, output: {} },
+                    }),
+                  );
+                }
               }
-            }
-          }, 1000);
+            },
+            text.includes('hold-running') ? 60000 : 1000,
+          );
         }
       }
 
@@ -785,6 +788,18 @@ const mock = createServer(async (req, res) => {
         if (j) j.cancelled = true;
       }
       return send({});
+    }
+    const cancelMatch = url.pathname.match(/^\/api\/jobs\/([^/]+)\/cancel$/);
+    if (cancelMatch) {
+      const id = decodeURIComponent(cancelMatch[1]);
+      const job = jobs.get(id);
+      const cancelled = Boolean(job && !job.cancelled && !job.wsCompleted);
+      if (cancelled) {
+        job.cancelled = true;
+        for (const ws of wsClients)
+          safeSend(ws, JSON.stringify({ type: 'execution_interrupted', data: { prompt_id: id } }));
+      }
+      return send({ cancelled });
     }
     const previewMatch = url.pathname.match(
       /^\/api\/lm\/(checkpoints|loras)\/set-preview-from-url$/,

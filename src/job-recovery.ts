@@ -1,8 +1,14 @@
 import type { Generation, Job } from './domain';
+import { generationProfile } from './generation-profiles';
 
 export type RecoveryKind = 'memory' | 'model' | 'connection' | 'unknown';
 export function classifyJobError(message: string): RecoveryKind {
-  if (/out of memory|cuda.*memory|메모리.*부족|allocation.*failed/i.test(message)) return 'memory';
+  if (
+    /out of memory|cuda.*memory|메모리.*부족|allocation.*failed|HostBuffer\.read_file_slice failed|pread failed.*errno=12/i.test(
+      message,
+    )
+  )
+    return 'memory';
   if (
     /not in list|model.*not found|no such file|설치값|노드가 서버에 없습니다|다시 선택/i.test(
       message,
@@ -16,7 +22,7 @@ export function classifyJobError(message: string): RecoveryKind {
 
 // Lower both dimensions while preserving each family's required alignment.
 export function lowerMemorySettings(base: Generation): Generation {
-  const step = ['moss', 'qwen21'].includes(base.architecture) ? 32 : 16;
+  const step = generationProfile(base.architecture).multiple;
   const fit = (v: number) => Math.max(256, Math.floor((v * 0.75) / step) * step);
   return {
     ...structuredClone(base),
@@ -38,6 +44,6 @@ export function jobStageLabel(job: Job): string {
   return job.status === 'complete'
     ? '생성 완료'
     : job.status === 'cancelled'
-      ? '대기 취소됨'
+      ? '생성 취소됨'
       : '생성을 다시 확인해 주세요';
 }
