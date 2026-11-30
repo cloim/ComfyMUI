@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   assistEncoder,
+  textEncoders,
   assistInstruction,
   buildAssistWorkflow,
   cleanAssistText,
@@ -36,7 +37,28 @@ describe('prompt helper encoder', () => {
       type: 'qwen_image',
     });
   });
-  it('needs a Qwen3-VL encoder and the text nodes', () => {
+  it('lists the encoders that can write and keeps the chosen one', () => {
+    const info = clips([
+      'Qwen/qwen3vl_4b_fp8_scaled.safetensors',
+      'qwen3.5_9b_w4a8_gptq.safetensors',
+      'LTX 2.5/gemma4-12b-with-proj-ltx-2.5.safetensors',
+      'qwen3vl_8b_int8_convrot.safetensors',
+    ]);
+    expect(textEncoders(info).map((e) => e.label)).toEqual([
+      'Qwen3-VL 4B',
+      'Qwen3-VL 8B',
+      'Qwen3.5',
+    ]);
+    expect(assistEncoder(info, 'qwen3.5_9b_w4a8_gptq.safetensors')).toEqual({
+      clip: 'qwen3.5_9b_w4a8_gptq.safetensors',
+      type: 'stable_diffusion',
+    });
+    // A chosen encoder that is no longer installed falls back to automatic.
+    expect(assistEncoder(info, 'removed.safetensors')?.clip).toBe(
+      'Qwen/qwen3vl_4b_fp8_scaled.safetensors',
+    );
+  });
+  it('needs a text encoder that can write and the text nodes', () => {
     // The LTX Gemma encoder cannot generate text, and T5 is not a language model.
     expect(
       assistEncoder(clips(['gemma4-12b-with-proj-ltx-2.5.safetensors', 't5xxl.safetensors'])),

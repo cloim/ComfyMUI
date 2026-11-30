@@ -47,7 +47,7 @@ type SettingsCategory = 'connection' | 'ai' | 'prompt' | 'app';
 // `short` is shown on phone widths so four tabs fit; the full label stays the tab's name.
 const SETTINGS_TABS: { id: SettingsCategory; label: string; short: string; icon: LucideIcon }[] = [
   { id: 'connection', label: '연결 설정', short: '연결', icon: Link2 },
-  { id: 'ai', label: 'AI 연결', short: 'AI', icon: Bot },
+  { id: 'ai', label: 'AI 텍스트 모델', short: 'AI', icon: Bot },
   { id: 'prompt', label: '기본 프롬프트 설정', short: '프롬프트', icon: WandSparkles },
   { id: 'app', label: '앱 및 알림', short: '앱·알림', icon: Smartphone },
 ];

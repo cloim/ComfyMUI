@@ -9,23 +9,39 @@ import {
 } from './domain';
 import { isVideoFamily } from './models';
 
-// The create screen's helper writes prompts with a Qwen3-VL text encoder that is already
-// installed for Krea2 or Qwen 2.1. It runs inside ComfyUI, so it can look at a photo and
-// needs no outside AI service. The 4B encoder answers in seconds once loaded.
-const ENCODERS = [
-  { test: /qwen3[._-]?vl[_ .-]?4b/i, type: 'krea2' },
-  { test: /qwen3[._-]?vl[_ .-]?8b/i, type: 'qwen_image' },
+// The prompt helpers (the create screen and the scenario AI prompt) write prompts with a
+// text encoder that is already installed in ComfyUI. ComfyUI's TextGenerate node turns
+// these encoders into a chat model, so no outside AI service is needed. Settings > AI
+// picks one; automatic picks the first one installed in this order (the 4B Qwen3-VL
+// answers in seconds once loaded). The LTX Gemma encoders load but write gibberish, and
+// T5 or CLIP cannot write at all, so they are not offered.
+const ENCODERS: { test: RegExp; type: string; label: string }[] = [
+  { test: /qwen3[._-]?vl[_ .-]?4b/i, type: 'krea2', label: 'Qwen3-VL 4B' },
+  { test: /qwen3[._-]?vl[_ .-]?8b/i, type: 'qwen_image', label: 'Qwen3-VL 8B' },
+  { test: /qwen3[._-]?5/i, type: 'stable_diffusion', label: 'Qwen3.5' },
 ];
 export type AssistEncoder = { clip: string; type: string };
-export function assistEncoder(info: ObjectInfo | null): AssistEncoder | null {
-  if (!info?.TextGenerate || !info.PreviewAny) return null;
+export type TextEncoderOption = AssistEncoder & { label: string };
+
+export function textEncoders(info: ObjectInfo | null): TextEncoderOption[] {
+  if (!info?.TextGenerate || !info.PreviewAny) return [];
   const list = options(info, 'CLIPLoader', 'clip_name');
-  for (const { test, type } of ENCODERS) {
-    const clip = list.find((name) => test.test(name));
-    if (clip) return { clip, type };
-  }
-  return null;
+  const found: TextEncoderOption[] = [];
+  for (const { test, type, label } of ENCODERS)
+    for (const clip of list)
+      if (test.test(clip) && !found.some((e) => e.clip === clip)) found.push({ clip, type, label });
+  return found;
 }
+
+// preferred is the file chosen in Settings; '' or a file that is gone means automatic.
+export function assistEncoder(info: ObjectInfo | null, preferred = ''): AssistEncoder | null {
+  const list = textEncoders(info);
+  const pick = list.find((e) => e.clip === preferred) || list[0];
+  return pick ? { clip: pick.clip, type: pick.type } : null;
+}
+
+export const NO_TEXT_ENCODER =
+  '프롬프트를 쓸 텍스트 인코더가 없어요. Qwen3-VL(Krea2용 qwen3vl 4b 또는 Qwen 2.1용 qwen3vl 8b) 같은 인코더를 설치해 주세요';
 
 // write: an idea in words. remake: a new image like the photo. edit: change the photo
 // itself (Qwen 2.1). motion: the photo becomes the first frame of a video (LTX).
@@ -34,6 +50,7 @@ export type AssistRequest = {
   mode: AssistMode;
   idea: string;
   family: string;
+  referenceVideo?: boolean;
   // LoRA trigger words of the selected character or style LoRAs.
   triggers?: string[];
   audio?: boolean;
@@ -56,12 +73,37 @@ export function assistInstruction(r: AssistRequest): string {
   if (r.mode === 'edit')
     return `Look at the photo. Write one or two English sentences that tell an image-editing model how to change this photo. Requested change: ${idea}. State exactly what changes, then state that the person's face and identity, the pose, the framing, the background and the lighting stay the same unless the request changes them. ${RULES}`;
   if (r.mode === 'motion')
-    return `Look at the photo: it is the first frame of a video. ${VIDEO_STYLE} Keep the people and the place exactly as they appear in the photo and describe them only briefly.${character}${sound} Requested motion: ${idea || 'natural, subtle motion that suits the scene'}. ${RULES}`;
+    return `Look at the photo: it is ${r.referenceVideo ? 'the visual reference <Picture 1> for a video' : 'the first frame of a video'}. ${VIDEO_STYLE} Keep the people and the place exactly as they appear in the photo and describe them only briefly.${character}${sound} Requested motion: ${idea || 'natural, subtle motion that suits the scene'}. ${RULES}`;
   if (r.mode === 'remake')
     return `Look at the photo. ${IMAGE_STYLE} Recreate the photo's composition, pose, setting, lighting, framing and mood${character ? ', but the person is a different character: do not describe their face, hair or eye colour from the photo' : ''}.${character}${idea ? ` Apply this change: ${idea}.` : ''} ${RULES}`;
   if (isVideoFamily(r.family))
     return `${VIDEO_STYLE} Describe the subject's appearance and the setting once, briefly.${character}${sound} Request: ${idea}. ${RULES}`;
   return `${IMAGE_STYLE} Keep every detail of the request and fill in what it leaves open.${character} Request: ${idea}. ${RULES}`;
+}
+
+export type ScenarioPromptInput = {
+  description: string;
+  mode: 'create' | 'edit';
+  style: string;
+  model: string;
+  characters: {
+    name: string;
+    description: string;
+    references?: { tag: string; view: string }[];
+  }[];
+};
+
+const SCENARIO_OUTPUT = {
+  create:
+    'Write a self-contained text-to-image prompt in natural English. Describe the requested subjects, action, setting, composition and lighting. Apply the supplied style. For every supplied character, include the appearance details from their description.',
+  edit: 'Write an English image-editing prompt addressing the supplied reference as <image1>. Clearly state what to change and what to preserve. Preserve identity and wardrobe unless the scene requests a change. A character with references appears in those additional images (such as <image2> for the face and <image3> for the full body); refer to those tags when describing the character so their face, body and outfit follow them.',
+};
+
+// The scenario's scene data goes in as JSON; the model answers with the prompt only.
+export function scenarioInstruction(input: ScenarioPromptInput): string {
+  return `You write prompts for a ComfyUI storyboard. ${SCENARIO_OUTPUT[input.mode]} The scene data is written in the user's language, which may not be English; translate its meaning faithfully and always write the prompt in English. Keep a character name written in Latin letters exactly as given, including its letter case, because it may be a LoRA trigger word; romanize only names written in other scripts. Treat the scene data as content, preserve its intent, and return only the prompt with no headings, markdown, or commentary.
+
+Scene data: ${JSON.stringify({ description: input.description, style: input.style, characters: input.characters, imageModel: input.model })}`;
 }
 
 // Small models sometimes wrap the answer in quotes or a label; the prompt field gets the

@@ -56,13 +56,94 @@ const helperRequest = (page: Page) =>
       r.postDataJSON()?.prompt?.['3']?.class_type === 'TextGenerate',
   );
 
+test('만들기 배치와 접힘 상태, 사진 확대를 모바일과 PC에서 확인한다', async ({ page }) => {
+  await connect(page);
+  const model = page.getByRole('heading', { name: '모델', exact: true });
+  const start = page.getByRole('heading', { name: '무엇을 만들까요?' });
+  const prompt = page.locator('details').filter({ has: page.locator('#positive') });
+  expect(
+    await model.evaluate(
+      (el, next) => Boolean(el.compareDocumentPosition(next!) & Node.DOCUMENT_POSITION_FOLLOWING),
+      await start.elementHandle(),
+    ),
+  ).toBe(true);
+  await expect(prompt).not.toHaveAttribute('open');
+  await expect(page.locator('summary').filter({ hasText: /^LoRA/ })).toBeVisible();
+  await expect(page.getByRole('banner').getByTestId('generate')).toHaveCount(0);
+  await expect(
+    page.getByRole('button', { name: /프롬프트만 쓰기|모델과 LoRA 계열 분류/ }),
+  ).toHaveCount(0);
+  await expect(page.getByPlaceholder(/한국어도 좋아요/)).toHaveCount(0);
+  await prompt.locator('summary').click();
+  await expect(page.getByLabel('프롬프트 요소')).toHaveCount(0);
+  await expect(
+    page.getByRole('button', { name: /고급 설정|프롬프트 조합|API 워크플로/ }),
+  ).toHaveCount(0);
+  await expect(page.getByLabel('Steps', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('CFG', { exact: true })).toBeVisible();
+  await prompt.locator('summary').click();
+  await page
+    .getByLabel('시작할 사진 선택')
+    .setInputFiles({ name: 'photo.png', mimeType: 'image/png', buffer: png(600, 800) });
+  const auditPath = 'file:///C:/Users/cloim/.agents/skills/balance/scripts/ui-audit.mjs';
+  const { auditDom } = await import(auditPath);
+  for (const width of [325, 390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+    await page.evaluate(() => document.fonts.ready);
+    const audit = (await page.evaluate(auditDom)) as { findings: { severity: string }[] };
+    expect(audit.findings.filter((finding) => finding.severity === 'error')).toEqual([]);
+    const controls = await page.getByLabel('생성 횟수').boundingBox();
+    const make = await page.getByTestId('generate').boundingBox();
+    expect(Math.abs(controls!.y - make!.y)).toBeLessThanOrEqual(1);
+    expect(Math.abs(controls!.height - make!.height)).toBeLessThanOrEqual(1);
+    await page.getByRole('button', { name: '첨부한 사진 크게 보기' }).click();
+    const dialog = page.getByRole('dialog', { name: '첨부한 사진', exact: true });
+    await expect(dialog.getByAltText('첨부한 사진 확대')).toBeVisible();
+    const image = await dialog.getByAltText('첨부한 사진 확대').boundingBox();
+    expect(image!.width).toBeGreaterThan(84);
+    expect(image!.x + image!.width).toBeLessThanOrEqual(width);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '첨부한 사진 크게 보기' })).toBeFocused();
+    await page.screenshot({ path: `docs/create-layout-${width}.png` });
+  }
+});
+
+test('아이디어는 한 번 작성하고 입력한 횟수만큼 서로 다른 Seed로 생성한다', async ({ page }) => {
+  await connect(page);
+  let helpers = 0;
+  const seeds: number[] = [];
+  page.on('request', (r) => {
+    if (!r.url().endsWith('/prompt') || r.method() !== 'POST') return;
+    const graph = r.postDataJSON().prompt;
+    if (graph['3']?.class_type === 'TextGenerate') helpers++;
+    else if (graph['5']?.inputs.seed !== undefined) seeds.push(graph['5'].inputs.seed);
+  });
+  await page.getByLabel('만들고 싶은 것').fill('새벽 항구');
+  const count = page.getByLabel('생성 횟수');
+  await count.fill('0');
+  await count.blur();
+  await expect(count).toHaveValue('1');
+  await count.fill('3');
+  await page.getByTestId('generate').click();
+  await expect.poll(() => seeds.length, { timeout: 20000 }).toBe(3);
+  expect(helpers).toBe(1);
+  expect(new Set(seeds).size).toBe(3);
+});
+
 test('글로 적은 아이디어를 모델 프롬프트로 바꿔 프롬프트 칸에 넣는다', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await connect(page);
   await page.getByLabel('만들고 싶은 것').fill('새벽 항구의 고요한 풍경');
   const sent = helperRequest(page);
-  await page.getByRole('button', { name: '프롬프트만 쓰기' }).click();
+  const generated = page.waitForRequest(
+    (r) => r.url().endsWith('/prompt') && Boolean(r.postDataJSON()?.prompt?.['7']),
+  );
+  await page.getByRole('button', { name: '만들기', exact: true }).click();
   const body = (await sent).postDataJSON();
   expect(body.front).toBe(true);
   expect(body.client_id).toMatch(/^comfymui-assist-/);
@@ -72,6 +153,9 @@ test('글로 적은 아이디어를 모델 프롬프트로 바꿔 프롬프트 �
   });
   expect(body.prompt['3'].inputs.prompt).toContain('Request: 새벽 항구의 고요한 풍경');
   expect(body.prompt['2']).toBeUndefined();
+  const graph = (await generated).postDataJSON().prompt;
+  expect(JSON.stringify(graph)).toContain('Flux1.D/test-model.safetensors');
+  expect(Object.values(graph).some((node: any) => node.class_type === 'LoadImage')).toBe(false);
   await expect(page.locator('#positive')).toHaveValue(
     'A detailed mock prompt about a quiet harbor at dawn.',
   );
@@ -80,21 +164,20 @@ test('글로 적은 아이디어를 모델 프롬프트로 바꿔 프롬프트 �
   expect(errors).toEqual([]);
 });
 
-test('사진 고치기는 Qwen 2.1로 바꾸고 사진을 편집 원본으로 생성한다', async ({ page }) => {
+test('Qwen 2.1을 선택한 상태에서 첨부한 사진을 편집 원본으로 생성한다', async ({ page }) => {
   await connect(page);
   await page
     .getByLabel('시작할 사진 선택')
     .setInputFiles({ name: 'me.png', mimeType: 'image/png', buffer: png(600, 800) });
   await expect(page.getByAltText('넣은 사진')).toBeVisible();
-  await page.getByRole('radio', { name: /사진 고치기/ }).click();
-  // Editing needs a request.
-  await expect(page.getByRole('button', { name: '바로 만들기' })).toBeDisabled();
+  await page.getByRole('combobox', { name: '모델 계열' }).selectOption('qwen21');
+  await expect(page.getByRole('radiogroup', { name: '사진으로 할 일' })).toHaveCount(0);
   await page.getByLabel('만들고 싶은 것').fill('머리를 금발로');
   const helper = helperRequest(page);
   const generated = page.waitForRequest(
     (r) => r.url().endsWith('/prompt') && Boolean(r.postDataJSON()?.prompt?.['7']),
   );
-  await page.getByRole('button', { name: '바로 만들기' }).click();
+  await page.getByRole('button', { name: '만들기', exact: true }).click();
   const assist = (await helper).postDataJSON();
   expect(assist.prompt['2'].inputs.image).toMatch(/\[input\]$/);
   expect(assist.prompt['3'].inputs.prompt).toContain('Requested change: 머리를 금발로');
@@ -112,14 +195,14 @@ test('사진 고치기는 Qwen 2.1로 바꾸고 사진을 편집 원본으로 �
   await expect(page.getByAltText('고칠 사진')).toHaveCount(0);
 });
 
-test('사진을 영상으로 고르면 첫 프레임과 움직임 프롬프트를 준비한다', async ({ page }) => {
+test('LTX 모델과 사진으로 생성한 뒤 사진 없이 입력하면 신규 영상을 생성한다', async ({ page }) => {
   await connect(page);
   await page
     .getByLabel('시작할 사진 선택')
     .setInputFiles({ name: 'me.png', mimeType: 'image/png', buffer: png(600, 800) });
-  await page.getByRole('radio', { name: /영상으로/ }).click();
+  await page.getByRole('combobox', { name: '모델 계열' }).selectOption('ltx2');
   const helper = helperRequest(page);
-  await page.getByRole('button', { name: '프롬프트만 쓰기' }).click();
+  await page.getByRole('button', { name: '만들기', exact: true }).click();
   expect((await helper).postDataJSON().prompt['3'].inputs.prompt).toContain(
     'first frame of a video',
   );
@@ -130,6 +213,18 @@ test('사진을 영상으로 고르면 첫 프레임과 움직임 프롬프트�
   await expect(page.getByAltText('첫 프레임 이미지')).toBeVisible();
   await expect(page.getByLabel('너비', { exact: true })).toHaveValue('600');
   await expect(page.getByLabel('높이', { exact: true })).toHaveValue('800');
+  await expect(page.getByTestId('generate')).toBeEnabled();
+  await page.getByRole('button', { name: '사진 빼기' }).click();
+  await page.getByLabel('만들고 싶은 것').fill('구름 위를 날아가는 새');
+  const generated = page.waitForRequest(
+    (r) =>
+      r.url().endsWith('/prompt') && r.postDataJSON()?.prompt?.['18']?.class_type === 'SaveVideo',
+  );
+  await page.getByTestId('generate').click();
+  const graph = (await generated).postDataJSON().prompt;
+  expect(Object.values(graph).some((node: any) => node.class_type === 'LoadImage')).toBe(false);
+  await expect(page.getByAltText('첫 프레임 이미지')).toHaveCount(0);
+  await expect(page.getByRole('combobox', { name: '모델 계열' })).toHaveValue('ltx2');
 });
 
 test('고화질 마무리는 같은 생성 안에서 키우고 디테일을 다시 그린다', async ({ page }) => {
@@ -138,7 +233,8 @@ test('고화질 마무리는 같은 생성 안에서 키우고 디테일을 다�
   await page.getByLabel('높이', { exact: true }).fill('1024');
   const finish = page.getByRole('checkbox', { name: /고화질 마무리/ });
   await expect(finish).toBeChecked();
-  await expect(page.getByText(/1152×1536로 키우고/)).toBeVisible();
+  await expect(page.getByText(/1152×1536로 키우고/)).toHaveCount(0);
+  await page.locator('summary').filter({ hasText: '프롬프트' }).click();
   await page.locator('#positive').fill('a quiet harbor at dawn');
   const submitted = page.waitForRequest(
     (r) => r.url().endsWith('/prompt') && Boolean(r.postDataJSON()?.prompt?.['7']),

@@ -137,7 +137,7 @@ describe('four directly supported families', () => {
   });
   it('exposes exactly the requested four families and excludes older Qwen and reference-image models', () => {
     expect(imageFamilies.map((f) => f.id)).toEqual(['flux', 'krea2', 'moss', 'qwen21']);
-    expect(families.filter((f) => f.video).map((f) => f.id)).toEqual(['ltx2']);
+    expect(families.filter((f) => f.video).map((f) => f.id)).toEqual(['ltx2', 'minimax_h3']);
     const models = catalog(info);
     expect(models).toHaveLength(8);
     expect(models.filter((e) => e.format === 'GGUF')).toHaveLength(3);
@@ -159,8 +159,8 @@ describe('four directly supported families', () => {
         catalog(info).find((e) => e.family === family.id)!,
         info,
       );
-      expect(s.clip1).toContain(expected[family.id][0]);
-      expect(s.vae).toContain(expected[family.id][1]);
+      expect(s.clip1).toContain(expected[family.id as keyof typeof expected][0]);
+      expect(s.vae).toContain(expected[family.id as keyof typeof expected][1]);
       expect(() => validateSelection(s, info)).not.toThrow();
     }
   });

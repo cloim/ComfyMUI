@@ -7,7 +7,7 @@ const compress = promisify(gzip);
 // its validation schema; descriptions and editor metadata are not used by this app.
 export function objectInfoMiddleware(
   upstream,
-  { ttlMs = 30000, fetcher = fetch, prewarm = false } = {},
+  { ttlMs = 30000, fetcher = fetch, prewarm = false, onInfo = () => {} } = {},
 ) {
   let cached;
   let pending;
@@ -19,6 +19,7 @@ export function objectInfoMiddleware(
     const info = await response.json();
     if (!info || !Object.values(info).some((node) => node?.input))
       throw new Error('ComfyUI 노드 정보를 확인해 주세요');
+    onInfo(info);
     const json = Buffer.from(
       JSON.stringify(
         Object.fromEntries(
@@ -28,6 +29,7 @@ export function objectInfoMiddleware(
               input: node.input,
               output: node.output,
               output_node: node.output_node,
+              api_node: node.api_node,
             },
           ]),
         ),

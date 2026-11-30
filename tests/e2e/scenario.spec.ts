@@ -1,4 +1,11 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Request } from '@playwright/test';
+
+// Prompt writing also goes through /comfy/prompt as a TextGenerate graph; these checks
+// look only at image generations.
+const isGeneration = (request: Request) =>
+  request.url().endsWith('/comfy/prompt') &&
+  request.method() === 'POST' &&
+  request.postDataJSON()?.prompt?.['3']?.class_type !== 'TextGenerate';
 
 // The first test starts from an empty scenario list.
 test.beforeEach(async ({ request }) => {
@@ -45,10 +52,7 @@ test('mobile storyboard preserves manual prompts and pins Qwen references', asyn
   await page.getByRole('button', { name: '이 프롬프트 적용' }).click();
   await expect(prompt).toHaveValue('Scene: 골목 조명이 켜진다');
 
-  const watchPrompt = () =>
-    page.waitForRequest(
-      (request) => request.url().endsWith('/comfy/prompt') && request.method() === 'POST',
-    );
+  const watchPrompt = () => page.waitForRequest((request) => isGeneration(request));
   await page.getByLabel('후보 장 수').selectOption('2');
   const first = watchPrompt();
   await page.getByRole('button', { name: '이 씬 생성', exact: true }).click();
@@ -153,7 +157,7 @@ test('bulk generation converts blank prompts and filters revised scenes', async 
 
   const graphs: { [key: string]: { inputs: Record<string, unknown> } }[] = [];
   page.on('request', (request) => {
-    if (request.url().endsWith('/comfy/prompt') && request.method() === 'POST') {
+    if (isGeneration(request)) {
       graphs.push(request.postDataJSON().prompt);
     }
   });
@@ -222,7 +226,7 @@ test('character LoRAs must match the base model family', async ({ page }) => {
   await page.getByLabel('생성 프롬프트').fill('A quiet street');
   let submitted = false;
   page.on('request', (request) => {
-    if (request.url().endsWith('/comfy/prompt') && request.method() === 'POST') submitted = true;
+    if (isGeneration(request)) submitted = true;
   });
   await page.getByRole('button', { name: '이 씬 생성', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('지수의 LoRA가 기본 모델 계열과 맞지 않아요');

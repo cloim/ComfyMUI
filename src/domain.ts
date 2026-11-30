@@ -6,7 +6,8 @@ import {
   isVideoFamily,
   type ModelFamily,
 } from './models';
-import { buildLtxWorkflow, validateVideo } from './ltx';
+import { generationProfile, registerAutomaticProfiles } from './generation-profiles';
+import type { AutomaticProfile } from './automatic-profile';
 export type Workflow = Record<
   string,
   { class_type: string; inputs: Record<string, unknown>; _meta?: { title?: string } }
@@ -23,6 +24,7 @@ export type ObjectInfo = Record<
 export type Lora = { name: string; model: number; clip: number };
 export type Generation = {
   architecture: ModelFamily;
+  automaticProfile?: AutomaticProfile;
   modelLoader: string;
   clip1: string;
   clip2: string;
@@ -208,11 +210,13 @@ export function isLegacyDefaultPrompt(prompt?: string | null): boolean {
 }
 
 export function migrateGenerationSettings(settings: Generation): Generation {
+  if (settings.automaticProfile?.id === settings.architecture)
+    registerAutomaticProfiles([settings.automaticProfile]);
   let next = settings;
   if (isLegacyDefaultPrompt(next.positive)) {
     next = { ...next, positive: defaults.positive };
   }
-  if (isArtifactProneSampler(next.sampler)) {
+  if (!next.architecture.startsWith('auto:') && isArtifactProneSampler(next.sampler)) {
     const prof = families.find((f) => f.id === next.architecture);
     next = {
       ...next,
@@ -377,6 +381,8 @@ export function randomSeed() {
   return Math.floor(Math.random() * 2 ** 48);
 }
 export function validateGeneration(s: Generation) {
+  if (s.automaticProfile?.id === s.architecture && !families.some((f) => f.id === s.architecture))
+    registerAutomaticProfiles([s.automaticProfile]);
   for (const [key, min, max, integer] of [
     ['width', 64, 4096, true],
     ['height', 64, 4096, true],
@@ -397,10 +403,11 @@ export function validateGeneration(s: Generation) {
   }
   if (s.width % 8 || s.height % 8) throw new Error('해상도는 8의 배수로 입력해 주세요');
   const video = isVideoFamily(s.architecture);
-  if (!s.workflow && video) validateVideo(s);
-  const multiple = ['moss', 'qwen21'].includes(s.architecture) ? 32 : 16;
+  const activeProfile = families.find((profile) => profile.id === s.architecture);
+  if (!s.workflow) activeProfile?.validate?.(s);
+  const multiple = activeProfile?.multiple || 16;
   // LTX pads to its latent grid and crops back, so video sizes only need multiples of 8.
-  if (!s.workflow && !video && (s.width % multiple || s.height % multiple))
+  if (!s.workflow && (s.width % multiple || s.height % multiple))
     throw new Error(`이 계열의 해상도는 ${multiple}의 배수로 입력해 주세요`);
   if (!s.workflow && (!s.model || !s.positive.trim()))
     throw new Error('모델과 프롬프트를 입력해 주세요');
@@ -421,7 +428,11 @@ export function validateGeneration(s: Generation) {
     throw new Error('모델 구성과 guidance를 확인해 주세요');
   if (!s.workflow && s.architecture === 'flux' && (!s.clip1 || !s.clip2 || !s.vae))
     throw new Error('Flux의 CLIP 두 개와 VAE를 선택해 주세요');
-  if (!s.workflow && (!s.clip1 || !s.vae || (s.architecture === 'ltx2' && !s.audioVae)))
+  if (
+    !s.workflow &&
+    !activeProfile?.automatic &&
+    (!s.clip1 || !s.vae || (isVideoFamily(s.architecture) && !s.audioVae))
+  )
     throw new Error('선택한 계열의 텍스트 인코더와 VAE를 확인해 주세요');
   for (const l of s.loras)
     if (!l.name || ![l.model, l.clip].every((v) => Number.isFinite(v) && v >= -2 && v <= 2))
@@ -506,6 +517,16 @@ export function buildWorkflow(s: Generation): Workflow {
   if (s.workflow) return parseWorkflow(s.workflow);
   const profile = families.find((f) => f.id === s.architecture);
   if (!profile) throw new Error('지원하는 계열에서 모델을 선택해 주세요');
+  if (profile.automatic && profile.build)
+    return profile.build(
+      s,
+      { class_type: s.modelLoader, inputs: {} },
+      s.firstFrame
+        ? annotatedImage(s.firstFrame.image)
+        : s.editSource
+          ? annotatedImage(s.editSource)
+          : undefined,
+    );
   const loader = s.modelLoader || 'CheckpointLoaderSimple';
   let modelNode: Workflow[string];
   // Only the MODEL output is used, so diffusion-only files in the checkpoints folder
@@ -540,8 +561,8 @@ export function buildWorkflow(s: Generation): Workflow {
       },
     };
   else throw new Error('선택한 계열의 모델 로더를 확인해 주세요');
-  if (profile.video)
-    return buildLtxWorkflow(
+  if (profile.build)
+    return profile.build(
       s,
       modelNode,
       s.firstFrame ? annotatedImage(s.firstFrame.image) : undefined,

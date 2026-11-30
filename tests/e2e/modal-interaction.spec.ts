@@ -16,13 +16,6 @@ test('Balance modal Enter and Esc interaction in real app', async ({ page }) => 
 
   await connect(page);
 
-  // 1. Create page: Test "고급 설정" modal with Escape
-  await page.goto('/create');
-  await page.getByRole('button', { name: '고급 설정', exact: true }).click();
-  await expect(page.getByRole('dialog')).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-
   // 2. Settings page: Textarea standalone Enter keeps newline, Ctrl+Enter submits
   await page.goto('/settings');
   await page.getByRole('tab', { name: '기본 프롬프트 설정' }).click();

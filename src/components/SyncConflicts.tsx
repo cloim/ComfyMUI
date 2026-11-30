@@ -19,6 +19,7 @@ const names: Record<string, string> = {
   'cm-model-order': '모델 정렬',
   'cm-example-defaults': '모델 대표 이미지',
   'cm-scenarios': '시나리오',
+  'cm-text-encoder': 'AI 텍스트 모델',
 };
 
 function VersionPreview({ value }: { value: unknown }) {

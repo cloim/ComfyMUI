@@ -94,6 +94,7 @@ describe('LTX 2.5 video family', () => {
       'MOSS',
       'Qwen 2.1',
       'LTX 2.5',
+      'MiniMax H3',
     ]);
   });
 

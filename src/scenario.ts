@@ -1,5 +1,12 @@
 import { uploadImage } from './api';
 import {
+  buildAssistWorkflow,
+  NO_TEXT_ENCODER,
+  runAssist,
+  scenarioInstruction,
+  type AssistEncoder,
+} from './assist';
+import {
   hasPromptAttribute,
   newId,
   reusableSettings,
@@ -584,28 +591,12 @@ export async function uploadSceneReference(base: string, file: File): Promise<Sc
   return { id, base, image: await uploadImage(base, file, 'scenario', id) };
 }
 
-export async function convertScenarioPrompt(input: ReturnType<typeof scenarioPromptInput>) {
-  let response;
-  try {
-    response = await fetch('/api/scenario/prompt', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(input),
-      signal: AbortSignal.timeout(65000),
-    });
-  } catch {
-    throw new Error('AI 연결을 확인하고 다시 시도해 주세요');
-  }
-  const result = await response.json().catch(() => null);
-  if (response.status === 404 || response.status === 503) {
-    throw new Error(
-      result?.error?.message ||
-        'AI 프롬프트를 사용하려면 설정 > AI 연결에서 텍스트 모델을 설정해 주세요',
-    );
-  }
-  if (!response.ok)
-    throw new Error(result?.error?.message || 'AI 연결을 확인하고 다시 시도해 주세요');
-  if (typeof result?.prompt !== 'string' || !result.prompt.trim())
-    throw new Error('AI가 프롬프트를 반환하지 않았어요. 다시 시도해 주세요');
-  return result.prompt.trim() as string;
+// Writes the scene prompt with the text encoder chosen in Settings > AI, inside ComfyUI.
+export async function convertScenarioPrompt(
+  base: string,
+  encoder: AssistEncoder | null,
+  input: ReturnType<typeof scenarioPromptInput>,
+) {
+  if (!encoder) throw new Error(NO_TEXT_ENCODER);
+  return runAssist(base, buildAssistWorkflow(encoder, scenarioInstruction(input), 'write'));
 }

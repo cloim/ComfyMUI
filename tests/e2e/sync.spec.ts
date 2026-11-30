@@ -23,6 +23,7 @@ test('two devices preserve conflicting settings and recover an archived device d
   try {
     const first = await a.newPage();
     await first.goto('/create');
+    await first.locator('summary').filter({ hasText: '프롬프트' }).click();
     await first.getByLabel('그리고 싶은 장면', { exact: true }).fill('공통 시작 설정');
     await expect
       .poll(
@@ -32,6 +33,7 @@ test('two devices preserve conflicting settings and recover an archived device d
       .toBe('공통 시작 설정');
     const second = await b.newPage();
     await second.goto('/create');
+    await second.locator('summary').filter({ hasText: '프롬프트' }).click();
     await expect(second.getByLabel('그리고 싶은 장면', { exact: true })).toHaveValue(
       '공통 시작 설정',
     );
@@ -88,11 +90,13 @@ test('two devices editing the same setting can keep this device draft', async ({
   try {
     const first = await a.newPage();
     await first.goto('/create');
+    await first.locator('summary').filter({ hasText: '프롬프트' }).click();
     const firstPrompt = first.getByLabel('그리고 싶은 장면', { exact: true });
     await firstPrompt.fill('같은 설정');
     await expect.poll(() => serverPrompt(request)).toBe('같은 설정');
     const second = await b.newPage();
     await second.goto('/create');
+    await second.locator('summary').filter({ hasText: '프롬프트' }).click();
     const secondPrompt = second.getByLabel('그리고 싶은 장면', { exact: true });
     await expect(secondPrompt).toHaveValue('같은 설정');
     await second.route('**/api/state', blockWrites);

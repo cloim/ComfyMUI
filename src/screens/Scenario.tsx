@@ -23,6 +23,7 @@ import { IconButton, Modal, SelectControl } from '../components/ui';
 import { DraftInput } from '../components/DraftField';
 import { reorderQueue, type Job } from '../domain';
 import { catalog, isVideoFamily, selectModel } from '../models';
+import { assistEncoder } from '../assist';
 import {
   CHARACTER_SHOTS,
   characterJobId,
@@ -94,6 +95,7 @@ export default function Scenario() {
     connectionState,
     connection,
     notify,
+    textEncoder,
   } = useStudioSelector((s) => ({
     scenarios: s.scenarios,
     setScenarios: s.setScenarios,
@@ -109,7 +111,10 @@ export default function Scenario() {
     connectionState: s.connectionState,
     connection: s.connection,
     notify: s.notify,
+    textEncoder: s.textEncoder,
   }));
+  const writePrompt = (input: Parameters<typeof convertScenarioPrompt>[2]) =>
+    convertScenarioPrompt(connection.base, assistEncoder(info, textEncoder), input);
   // The open scenario is kept for this browser tab, so a reload returns to it. Without one
   // the saved scenarios are listed.
   const [projectId, setProjectIdState] = useState(() => readOpenScenario());
@@ -239,7 +244,7 @@ export default function Scenario() {
       setErrors((items) => ({ ...items, [target.id]: '' }));
       try {
         const input = scenarioPromptInput(project, target);
-        const prompt = await convertScenarioPrompt(input);
+        const prompt = await writePrompt(input);
         if (target.prompt.trim()) {
           setDrafts((items) => ({ ...items, [target.id]: prompt }));
         } else {
@@ -301,7 +306,7 @@ export default function Scenario() {
       try {
         let prompt: string;
         try {
-          prompt = await convertScenarioPrompt(characterShotPromptInput(project, character, slot));
+          prompt = await writePrompt(characterShotPromptInput(project, character, slot));
         } catch {
           // Without the AI writer the fixed English shot description still works.
           prompt = CHARACTER_SHOTS[slot].fallback;
@@ -350,7 +355,7 @@ export default function Scenario() {
             );
           if (!target.prompt.trim() || stale) {
             const input = scenarioPromptInput(project, target);
-            const prompt = await convertScenarioPrompt(input);
+            const prompt = await writePrompt(input);
             const patch = {
               prompt,
               promptContext: JSON.stringify(input),

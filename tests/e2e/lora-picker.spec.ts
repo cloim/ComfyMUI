@@ -7,6 +7,7 @@ test.beforeEach(async ({ request, page }) => {
   await page.getByRole('button', { name: '저장하고 연결 확인' }).click();
   await expect(page.getByText('서버에 연결했어요')).toBeVisible();
   await page.goto('/create');
+  await page.locator('summary').filter({ hasText: /^LoRA/ }).click();
   await page
     .getByLabel('모델', { exact: true })
     .selectOption({ label: 'Flux1.D/test-model.safetensors' });
@@ -160,11 +161,11 @@ test('model labels and LoRA strength HTML tooltip support hover and click', asyn
   await expect(tip).toContainText('CLIP 강도');
   await expect(tip.locator('b')).toHaveCount(2);
   await help.click();
-  await page.getByRole('heading', { name: 'LoRA', exact: true }).hover();
+  await page.getByRole('heading', { name: '모델', exact: true }).hover();
   await expect(tip).toBeVisible();
   const box = await tip.boundingBox();
   expect(box!.x).toBeGreaterThanOrEqual(0);
   expect(box!.x + box!.width).toBeLessThanOrEqual(390);
-  await page.getByRole('heading', { name: 'LoRA', exact: true }).click();
+  await page.getByRole('heading', { name: '모델', exact: true }).click();
   await expect(tip).toHaveCount(0);
 });

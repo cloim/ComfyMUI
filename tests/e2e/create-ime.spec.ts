@@ -21,26 +21,10 @@ async function typeKoreanSyllables(page: Page, cdp: CDPSession, syllables: strin
   }
 }
 
-test('번역 보관함이 열린 상태에서도 프롬프트 한글 IME 조합이 분리되지 않는다', async ({ page }) => {
+test('프롬프트 한글 IME 조합이 분리되지 않는다', async ({ page }) => {
   const cdp = await page.context().newCDPSession(page);
   await page.goto('/create');
-
-  // Seed a translation pair matching the current prompt so '영문 번역' is shown below the textarea.
-  await page.evaluate(() => {
-    const settings = JSON.parse(localStorage.getItem('cm-settings') || '{}');
-    const current = settings.positive || '';
-    localStorage.setItem(
-      'cm-prompt-translation',
-      JSON.stringify({
-        current,
-        other: 'a quiet forest',
-        showing: 'original',
-      }),
-    );
-  });
-  await page.reload();
-
-  await expect(page.getByText('영문 번역', { exact: true })).toBeVisible();
+  await page.locator('summary').filter({ hasText: '프롬프트' }).click();
   const prompt = page.locator('#positive');
   await prompt.click();
   await prompt.fill('');
@@ -52,18 +36,11 @@ test('번역 보관함이 열린 상태에서도 프롬프트 한글 IME 조합�
   ]);
 
   await expect(prompt).toHaveValue('한글');
-  await expect(page.getByText('영문 번역', { exact: true })).toBeVisible();
-
-  // Swapping to translation and back preserves the edited Korean text.
-  await page.getByRole('button', { name: '번역문으로 전환', exact: true }).click();
-  await expect(prompt).toHaveValue('a quiet forest');
-  await expect(page.getByText('한국어 원문', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '원문으로 전환', exact: true }).click();
-  await expect(prompt).toHaveValue('한글');
 });
 
 test('프롬프트 입력란의 조정된 높이가 새로고침 후에도 유지된다', async ({ page }) => {
   await page.goto('/create');
+  await page.locator('summary').filter({ hasText: '프롬프트' }).click();
   const positive = page.locator('#positive');
   await expect(positive).toBeVisible();
 
@@ -88,6 +65,7 @@ test('프롬프트 입력란의 조정된 높이가 새로고침 후에도 유�
 
   // Reload and verify both heights are restored.
   await page.reload();
+  await page.locator('summary').filter({ hasText: '프롬프트' }).click();
   await expect(positive).toHaveCSS('height', '240px');
   await page.getByRole('button', { name: '네거티브 프롬프트' }).click();
   await expect(page.locator('#negative')).toHaveCSS('height', '150px');

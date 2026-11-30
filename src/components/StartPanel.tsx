@@ -1,23 +1,12 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
-import { Film, ImagePlus, Images, PenLine, Sparkles, Wand2, X } from 'lucide-react';
+import { ImagePlus, Sparkles, X } from 'lucide-react';
 import { useStudioSelector } from '../studio';
-import { assistEncoder, type AssistMode } from '../assist';
-import { catalog, isVideoFamily } from '../models';
-import { IconButton, Section, Spinner } from './ui';
+import { assistEncoder } from '../assist';
+import { selectedEntry } from '../models';
+import { IconButton, Modal, Section, Spinner } from './ui';
 
 type Photo = { file: File; url: string; width: number; height: number };
 const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
-const MODES: {
-  id: Exclude<AssistMode, 'write'>;
-  label: string;
-  hint: string;
-  icon: typeof Images;
-}[] = [
-  { id: 'remake', label: '닮게 새로', hint: '구도와 분위기를 살려 새로 그려요', icon: Images },
-  { id: 'edit', label: '사진 고치기', hint: '사진은 그대로 두고 말한 부분만 바꿔요', icon: Wand2 },
-  { id: 'motion', label: '영상으로', hint: '사진이 첫 장면인 영상을 만들어요', icon: Film },
-];
-
 async function readPhoto(file: File): Promise<Photo> {
   if (!PHOTO_TYPES.includes(file.type) || file.size > 20 * 1024 * 1024)
     throw new Error('20MB 이하의 JPG, PNG 또는 WebP 사진을 넣어 주세요');
@@ -35,63 +24,82 @@ async function readPhoto(file: File): Promise<Photo> {
 // One place to start: write an idea in any language, or add a photo and say what to do
 // with it. The helper writes the prompt in the prompt field below, so it stays editable.
 export function StartPanel() {
-  const { info, familyAssignments, modelOrder, architecture, writeWithAssist, notify } =
-    useStudioSelector((s) => ({
-      info: s.info,
-      familyAssignments: s.familyAssignments,
-      modelOrder: s.modelOrder,
-      architecture: s.settings.architecture,
-      writeWithAssist: s.writeWithAssist,
-      notify: s.notify,
-    }));
+  const {
+    info,
+    familyAssignments,
+    settings,
+    online,
+    busy,
+    generate,
+    enqueueBatch,
+    writeWithAssist,
+    notify,
+    textEncoder,
+  } = useStudioSelector((s) => ({
+    info: s.info,
+    familyAssignments: s.familyAssignments,
+    settings: s.settings,
+    online: s.online,
+    busy: s.busy,
+    generate: s.generate,
+    enqueueBatch: s.enqueueBatch,
+    writeWithAssist: s.writeWithAssist,
+    notify: s.notify,
+    textEncoder: s.textEncoder,
+  }));
   const [idea, setIdea] = useState('');
   const [photo, setPhoto] = useState<Photo | null>(null);
-  const [mode, setMode] = useState<Exclude<AssistMode, 'write'>>('remake');
-  const [working, setWorking] = useState<null | 'write' | 'generate'>(null);
+  const [working, setWorking] = useState(false);
+  const [preview, setPreview] = useState(false);
+  const [countText, setCountText] = useState('1');
+  const countValue = Number(countText);
+  const count = Number.isFinite(countValue) ? Math.max(1, Math.round(countValue)) : 1;
+  const architecture = settings.architecture;
   const [dragging, setDragging] = useState(false);
   const abort = useRef<AbortController | null>(null);
   useEffect(() => () => abort.current?.abort(), []);
   useEffect(() => () => void (photo && URL.revokeObjectURL(photo.url)), [photo]);
 
-  const encoder = assistEncoder(info);
-  const list = info ? catalog(info, familyAssignments, modelOrder) : [];
-  const available = {
-    remake: list.some((e) => !isVideoFamily(e.family)),
-    edit: list.some((e) => e.family === 'qwen21'),
-    motion: list.some((e) => isVideoFamily(e.family)),
-  };
-  const activeMode: AssistMode = photo ? mode : 'write';
-  const needsIdea = !photo || mode === 'edit';
-  const ready = Boolean(encoder) && (!needsIdea || idea.trim().length > 0);
+  const encoder = assistEncoder(info, textEncoder);
+  const assist = Boolean(photo || idea.trim());
+  const entry = selectedEntry(settings, info, familyAssignments);
+  const modelReady = Boolean(entry && entry.family === architecture);
+  const ready =
+    online &&
+    !busy &&
+    modelReady &&
+    (!assist || Boolean(encoder) || architecture.startsWith('auto:'));
 
   async function addPhoto(file: File | undefined) {
     if (!file) return;
     try {
       const next = await readPhoto(file);
       setPhoto(next);
-      // An image model is the natural choice; a video model selected now suggests motion.
-      setMode(isVideoFamily(architecture) && available.motion ? 'motion' : 'remake');
     } catch (e) {
       notify((e as Error).message);
     }
   }
-  async function run(andGenerate: boolean) {
+  async function run() {
     if (!ready || working) return;
     abort.current?.abort();
     const controller = new AbortController();
     abort.current = controller;
-    setWorking(andGenerate ? 'generate' : 'write');
+    setWorking(true);
     try {
+      if (!assist) {
+        if (count > 1) await enqueueBatch(count);
+        else await generate();
+        return;
+      }
       await writeWithAssist({
-        mode: activeMode,
         idea: idea.trim(),
         photo: photo ? { file: photo.file, width: photo.width, height: photo.height } : undefined,
-        andGenerate,
+        count,
         signal: controller.signal,
       });
     } finally {
       if (abort.current === controller) abort.current = null;
-      setWorking(null);
+      setWorking(false);
     }
   }
   function onPaste(e: ClipboardEvent) {
@@ -106,13 +114,6 @@ export function StartPanel() {
     void addPhoto(Array.from(e.dataTransfer.files)[0]);
   }
 
-  const placeholder = !photo
-    ? '떠오르는 장면을 편하게 적어 주세요. 한국어도 좋아요'
-    : mode === 'edit'
-      ? '무엇을 바꿀까요? 예: 머리를 금발로, 배경을 바다로'
-      : mode === 'motion'
-        ? '어떻게 움직일까요? 비워 두면 장면에 맞게 자연스럽게 움직여요'
-        : '바꾸고 싶은 점이 있으면 적어 주세요 (선택)';
   return (
     <Section title="무엇을 만들까요?" icon={Sparkles}>
       <div
@@ -128,11 +129,18 @@ export function StartPanel() {
         <div className="flex items-start gap-2.5">
           {photo ? (
             <div className="relative shrink-0">
-              <img
-                src={photo.url}
-                alt="넣은 사진"
-                className="h-[84px] w-[84px] rounded-lg bg-stone object-cover"
-              />
+              <button
+                type="button"
+                aria-label="첨부한 사진 크게 보기"
+                onClick={() => setPreview(true)}
+                className="block rounded-lg focus-visible:outline-2 focus-visible:outline-olive"
+              >
+                <img
+                  src={photo.url}
+                  alt="넣은 사진"
+                  className="h-[84px] w-[84px] rounded-lg bg-stone object-cover"
+                />
+              </button>
               <IconButton
                 icon={X}
                 label="사진 빼기"
@@ -143,7 +151,8 @@ export function StartPanel() {
           ) : (
             <label className="flex h-[84px] w-[84px] shrink-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-line text-center text-2xs font-semibold text-muted hover:bg-paper">
               <ImagePlus size={18} />
-              사진 넣기
+              사진 첨부
+              <span className="font-normal">선택</span>
               <input
                 type="file"
                 aria-label="시작할 사진 선택"
@@ -166,87 +175,77 @@ export function StartPanel() {
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
                   e.preventDefault();
-                  void run(true);
+                  void run();
                 }
               }}
-              placeholder={placeholder}
+              placeholder="만들고 싶은 내용을 적어 주세요"
               rows={3}
               className="field h-[84px] min-h-[84px] resize-y leading-relaxed"
             />
           </label>
         </div>
-        {photo && (
-          <div role="radiogroup" aria-label="사진으로 할 일" className="grid grid-cols-3 gap-1.5">
-            {MODES.map((m) => {
-              const on = mode === m.id;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={on}
-                  disabled={!available[m.id]}
-                  title={
-                    available[m.id]
-                      ? m.hint
-                      : m.id === 'edit'
-                        ? 'Qwen 2.1 모델이 있어야 사진을 고칠 수 있어요'
-                        : 'LTX 영상 모델이 있어야 해요'
-                  }
-                  onClick={() => setMode(m.id)}
-                  className={`flex min-h-14 min-w-0 flex-col items-start justify-center gap-0.5 rounded-lg border px-2.5 py-2 text-left transition disabled:cursor-not-allowed disabled:opacity-40 ${on ? 'border-olive bg-lime/20' : 'border-line bg-white hover:bg-paper'}`}
-                >
-                  <span className="flex items-center gap-1.5 text-xs font-bold">
-                    <m.icon size={14} className={on ? 'text-olive' : 'text-muted'} />
-                    {m.label}
-                  </span>
-                  <span className="hidden text-2xs leading-snug text-muted sm:block">{m.hint}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-        {!encoder && info && (
+        {!encoder && info && !architecture.startsWith('auto:') && (
           <p className="text-2xs leading-relaxed text-muted">
-            프롬프트를 대신 쓰려면 Qwen3-VL 텍스트 인코더(Krea2용 qwen3vl 4b 또는 Qwen 2.1용 qwen3vl
-            8b)가 필요해요
+            프롬프트를 대신 쓰려면 Qwen3-VL(Krea2용 qwen3vl 4b 또는 Qwen 2.1용 qwen3vl 8b) 같은
+            텍스트 인코더가 필요해요
           </p>
         )}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p
-            aria-live="polite"
-            className={`min-w-0 flex-1 text-2xs leading-relaxed text-muted ${working ? '' : 'hidden sm:block'}`}
-          >
-            {working
-              ? photo
-                ? '사진을 보고 프롬프트를 쓰고 있어요 · 보통 20~30초'
-                : '프롬프트를 쓰고 있어요 · 보통 몇 초'
-              : photo
-                ? '사진을 끌어다 놓거나 붙여 넣어도 돼요'
-                : '사진을 넣으면 그 사진으로 새로 그리거나, 고치거나, 움직일 수 있어요'}
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <p aria-live="polite" className="min-w-0 flex-1 text-2xs leading-relaxed text-muted">
+            {working &&
+              (assist ? '프롬프트를 쓰고 생성 요청을 보내고 있어요' : '생성 요청을 보내고 있어요')}
           </p>
-          <div className="ml-auto flex shrink-0 gap-2">
-            <button
-              type="button"
-              className="btn-secondary flex items-center gap-1.5"
-              disabled={!ready || Boolean(working)}
-              onClick={() => void run(false)}
+          <div className="flex shrink-0 items-center gap-2" data-ui-audit-row>
+            <label
+              className="relative w-[72px] shrink-0"
+              title="2회 이상이면 Seed를 바꿔 이어서 생성"
             >
-              {working === 'write' ? <Spinner /> : <PenLine size={15} />}
-              프롬프트만 쓰기
-            </button>
+              <input
+                type="number"
+                inputMode="numeric"
+                min={1}
+                step={1}
+                aria-label="생성 횟수"
+                value={countText}
+                onChange={(e) => setCountText(e.target.value)}
+                onBlur={() => setCountText(String(count))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) void run();
+                }}
+                className="field pr-6 text-center font-mono [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+              />
+              <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-2xs text-muted">
+                회
+              </span>
+            </label>
             <button
               type="button"
+              data-testid="generate"
               className="btn-primary flex items-center gap-1.5"
-              disabled={!ready || Boolean(working)}
-              onClick={() => void run(true)}
+              disabled={!ready || working}
+              onClick={() => void run()}
             >
-              {working === 'generate' ? <Spinner /> : <Sparkles size={15} />}
-              바로 만들기
+              {working || busy ? <Spinner /> : <Sparkles size={15} />}
+              만들기
             </button>
           </div>
         </div>
       </div>
+      <Modal
+        title="첨부한 사진"
+        open={preview && Boolean(photo)}
+        onClose={() => setPreview(false)}
+        size="xl"
+        confirmOnEnter={false}
+      >
+        {photo && (
+          <img
+            src={photo.url}
+            alt="첨부한 사진 확대"
+            className="mx-auto max-h-[75dvh] w-full object-contain"
+          />
+        )}
+      </Modal>
     </Section>
   );
 }

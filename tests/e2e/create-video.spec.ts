@@ -9,6 +9,7 @@ async function connect(page: Page) {
   await page.getByRole('button', { name: '저장하고 연결 확인' }).click();
   await expect(page.getByText('서버에 연결했어요')).toBeVisible();
   await page.goto('/create');
+  await page.locator('summary').filter({ hasText: '프롬프트' }).click();
 }
 
 test('만들기에서 영상 계열을 고르면 같은 화면이 영상 설정으로 바뀌고 MP4를 만든다', async ({
@@ -26,7 +27,7 @@ test('만들기에서 영상 계열을 고르면 같은 화면이 영상 설정�
   await expect(page.getByRole('combobox', { name: '모델', exact: true })).toHaveValue(
     'UNETLoader:LTX 2.5/REDGraft-ltx25-sulphur2-int8-convrot-ComfyMCP.safetensors',
   );
-  await expect(page.getByRole('heading', { name: '영상 설정' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '상세 설정' })).toBeVisible();
   await expect(page.getByText('아직 생성한 영상이 없어요')).toBeVisible();
   // The portrait image default becomes a portrait HD video.
   await expect(page.getByLabel('너비', { exact: true })).toHaveValue('720');
@@ -36,13 +37,11 @@ test('만들기에서 영상 계열을 고르면 같은 화면이 영상 설정�
   await expect(page.getByText('241프레임, 약 10.04초')).toBeVisible();
   await expect(page.getByLabel('MP4에 오디오 포함')).toBeChecked();
 
-  await page.getByRole('button', { name: '고급 설정', exact: true }).click();
   await expect(page.getByLabel('Steps', { exact: true })).toHaveValue('8');
   await expect(page.getByRole('combobox', { name: 'Sampler' })).toHaveValue('euler_ancestral');
   await expect(page.getByRole('combobox', { name: 'Scheduler' })).toHaveCount(0);
   // Other step counts leave the distilled schedule, so the create screen warns.
   await page.getByLabel('Steps', { exact: true }).fill('11');
-  await page.getByRole('button', { name: '설정 완료' }).click();
   await expect(page.getByText(/Steps 11은 증류 모델 전용 스케줄을 쓰지 않아/)).toBeVisible();
   await page.getByRole('button', { name: '8스텝으로 되돌리기' }).click();
   await expect(page.getByText(/증류 모델 전용 스케줄을 쓰지 않아/)).toHaveCount(0);
@@ -67,7 +66,7 @@ test('만들기에서 영상 계열을 고르면 같은 화면이 영상 설정�
 
   // Image families show image results only.
   await page.getByRole('combobox', { name: '모델 계열' }).selectOption('flux');
-  await expect(page.getByRole('heading', { name: '이미지 설정' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '상세 설정' })).toBeVisible();
   await expect(page.getByText('아직 생성한 이미지가 없어요')).toBeVisible();
   await expect(page.getByLabel('너비', { exact: true })).toHaveValue('1024');
 
@@ -91,7 +90,7 @@ test('이미지 결과의 영상으로 만들기는 첫 프레임과 영상 계�
   await page.getByRole('link', { name: '영상으로 만들기' }).click();
   await expect(page).toHaveURL(/\/create$/);
   await expect(page.getByRole('combobox', { name: '모델 계열' })).toHaveValue('ltx2');
-  await expect(page.getByRole('heading', { name: '영상 설정' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '상세 설정' })).toBeVisible();
   await expect(page.getByAltText('첫 프레임 이미지')).toBeVisible();
   // The image prompt comes along, even after the prompt was changed.
   await expect(page.locator('#positive')).toHaveValue('a quiet harbor at dawn');

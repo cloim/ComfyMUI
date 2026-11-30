@@ -1,54 +1,16 @@
 import type { Generation, ObjectInfo } from './domain';
 
-// Video families render MP4 clips with the LTX workflow instead of still images.
+// Generation profiles discover installed models and select their native workflow.
 // `folder` is the family's folder under diffusion_models.
-export const families = [
-  {
-    id: 'flux',
-    label: 'Flux1.d',
-    clipType: 'flux',
-    steps: 24,
-    cfg: 1,
-    video: false,
-    folder: 'Flux1.D',
-  },
-  {
-    id: 'krea2',
-    label: 'krea2',
-    clipType: 'krea2',
-    steps: 8,
-    cfg: 1,
-    video: false,
-    folder: 'Krea2',
-  },
-  {
-    id: 'moss',
-    label: 'moss',
-    clipType: 'moss_image',
-    steps: 24,
-    cfg: 4,
-    video: false,
-    folder: 'MOSS',
-  },
-  {
-    id: 'qwen21',
-    label: 'qwen 2.1',
-    clipType: 'qwen_image',
-    steps: 28,
-    cfg: 4,
-    video: false,
-    folder: 'Qwen 2.1',
-  },
-  {
-    id: 'ltx2',
-    label: 'LTX 2.5',
-    clipType: 'ltxv',
-    steps: 8,
-    cfg: 1,
-    video: true,
-    folder: 'LTX 2.5',
-  },
-] as const;
+export { generationProfiles as families, qualityProfiles } from './generation-profiles';
+import {
+  generationProfiles as families,
+  generationProfile,
+  qualityProfiles,
+  type ModelFamily,
+  type QualityIssue,
+} from './generation-profiles';
+export type { ModelFamily, QualityRecommendation, QualityIssue } from './generation-profiles';
 // The family folder a download is saved in, keeping a spelling the server already uses.
 export function familyFolder(family: ModelFamily, existing: readonly string[] = []): string {
   const folder = families.find((f) => f.id === family)!.folder;
@@ -59,9 +21,13 @@ export function familyFolder(family: ModelFamily, existing: readonly string[] = 
 // Server folders plus the family folders, which are offered before they exist.
 export function withFamilyFolders(folders: readonly string[]): string[] {
   const known = new Set(folders.map((f) => f.toLowerCase()));
-  return [...folders, ...families.map((f) => f.folder).filter((f) => !known.has(f.toLowerCase()))];
+  return [
+    ...new Set([
+      ...folders,
+      ...families.map((f) => f.folder).filter((f) => !known.has(f.toLowerCase())),
+    ]),
+  ];
 }
-export type ModelFamily = (typeof families)[number]['id'];
 export function isVideoFamily(family: string): boolean {
   return families.some((f) => f.id === family && f.video);
 }
@@ -89,76 +55,7 @@ export function isArtifactProneSampler(sampler: string): boolean {
   );
 }
 
-export type QualityRecommendation = {
-  sampler: string;
-  scheduler: string;
-  steps: number;
-  cfg: number;
-  guidance?: number;
-  badge: string;
-  reason: string;
-};
-
-export const qualityProfiles: Record<ModelFamily, QualityRecommendation> = {
-  flux: {
-    sampler: 'euler',
-    scheduler: 'simple',
-    steps: 24,
-    cfg: 1.0,
-    guidance: 3.5,
-    badge: '정밀 12B Flow Matching',
-    reason:
-      'Flow Matching 아키텍처 특성상 euler 샘플러와 CFG 1.0, Guidance 3.5에서 피부 질감과 섬세한 조명 디테일이 가장 깨끗하게 표현돼요.',
-  },
-  krea2: {
-    sampler: 'euler',
-    scheduler: 'simple',
-    steps: 8,
-    cfg: 1.0,
-    badge: '8스텝 증류 가속 모델',
-    reason:
-      'Krea2는 8스텝 증류 모델로, SDE 샘플러를 피하고 euler 8스텝을 사용할 때 피부 비늘 결함 없이 가장 맑고 사실적인 인물이 완성돼요.',
-  },
-  moss: {
-    sampler: 'euler',
-    scheduler: 'simple',
-    steps: 24,
-    cfg: 4.0,
-    badge: 'MOSS Image Flow',
-    reason: '프롬프트 충실도와 부드러운 피부 톤, 사실적인 심도 표현을 위한 공식 최적 균형값이에요.',
-  },
-  qwen21: {
-    sampler: 'euler',
-    scheduler: 'simple',
-    steps: 28,
-    cfg: 4.0,
-    badge: 'Qwen VL 멀티모달 DiT',
-    reason:
-      'Qwen VL 인코더의 정밀한 묘사력을 극대화하여 미세 질감과 이목구비 선명도를 완벽하게 살려줘요.',
-  },
-  // Lightricks' distilled pipeline samples LTX 2.5 and later with ancestral Euler.
-  ltx2: {
-    sampler: 'euler_ancestral',
-    scheduler: 'simple',
-    steps: 8,
-    cfg: 1.0,
-    badge: 'LTX 2.5 증류 영상 모델',
-    reason:
-      '증류 모델은 euler_ancestral 8스텝과 CFG 1, 전용 시그마 스케줄로 가장 안정적인 움직임을 만들어요.',
-  },
-};
-
-export type QualityIssue = {
-  id: string;
-  title: string;
-  message: string;
-  fix: Partial<Generation>;
-};
-
-// Distilled turbo builds of Qwen 2.1 need few steps without CFG; the family defaults suit
-// the full model. Measured on a photo edit: 28 steps at CFG 4 oversaturated the turbo
-// model and a finish pass on top turned skin into a crawling texture, while 8 steps at
-// CFG 1 stayed clean and took 12 seconds.
+// Distilled Qwen 2.1 builds use the same graph with fewer sampling steps.
 export function isTurboModel(family: string, model: string) {
   return family === 'qwen21' && /turbo|lightning/i.test(model);
 }
@@ -168,6 +65,7 @@ export function modelDefaults(family: string, model: string) {
   return { steps: profile.steps, cfg: profile.cfg };
 }
 export function checkQualityIssues(s: Generation): QualityIssue[] {
+  if (s.architecture.startsWith('auto:')) return [];
   const issues: QualityIssue[] = [];
   const prof = qualityProfiles[s.architecture] || qualityProfiles.flux;
 
@@ -260,13 +158,16 @@ export type ModelEntry = {
 
 export function inferFamily(name: string): ModelFamily | null {
   const n = name.replaceAll('\\', '/').toLowerCase();
-  if (/ltx[ ._-]?2|redgraft/.test(n)) return 'ltx2';
-  if (/flux[ ._-]?2|klein/.test(n)) return null;
-  if (/krea[ ._-]?2/.test(n)) return 'krea2';
-  if (/moss/.test(n)) return 'moss';
-  if (/qwen[_ .-]?(?:image[_ .-]?)?2[._-]?1/.test(n)) return 'qwen21';
-  if (/flux/.test(n)) return 'flux';
-  return null;
+  const automatic = families.find((f) =>
+    f.automatic?.models.some((m) => m.name.replaceAll('\\', '/').toLowerCase() === n),
+  );
+  if (automatic) return automatic.id;
+  const fluxVersion = /flux[ ._-]?(\d+)/.exec(n)?.[1];
+  if (/klein/.test(n) || (fluxVersion && fluxVersion !== '1')) return null;
+  return (
+    [...families].sort((a, b) => a.priority - b.priority).find((profile) => profile.match.test(n))
+      ?.id || null
+  );
 }
 // CivitAI names LTX 2.x bases like "LTXV2" or "LTXV 2.5". Older LTX-Video is not supported.
 export function ltxBaseFamily(baseModel: string): ModelFamily | null {
@@ -277,6 +178,12 @@ export function assetFamily(
   name: string,
   assignments: FamilyAssignments = {},
 ): ModelFamily | null {
+  if (kind === 'model') {
+    const automatic = families.find((f) =>
+      f.automatic?.models.some((m) => m.name.replaceAll('\\', '/') === name.replaceAll('\\', '/')),
+    );
+    if (automatic) return automatic.id;
+  }
   const assigned = assignments[kind + ':' + name];
   return families.some((f) => f.id === assigned) ? assigned : inferFamily(name);
 }
@@ -299,7 +206,18 @@ export function catalog(
 ): ModelEntry[] {
   const entries: ModelEntry[] = [];
   const seen = new Set<string>();
-  for (const source of modelSources)
+  const automaticSources = families.flatMap(
+    (f) =>
+      f.automatic?.models.map((m) => {
+        const binding = f.automatic!.bindings.find((b) => b.key === 'model')!;
+        return {
+          loader: m.loader,
+          field: binding.input,
+          format: /gguf/i.test(m.loader) ? 'GGUF' : 'Diffusion',
+        };
+      }) || [],
+  );
+  for (const source of [...modelSources, ...automaticSources])
     for (const name of comboOptions(info, source.loader, source.field)) {
       const family = assetFamily('model', name, assignments);
       if (!family) continue;
@@ -311,7 +229,11 @@ export function catalog(
       )
         continue;
       // These models require reference-image or specialized Nunchaku workflows.
-      if (/nunchaku|svdq|kontext|(^|[\\/])edit([\\/])/i.test(name)) continue;
+      if (
+        !generationProfile(family).automatic &&
+        /nunchaku|svdq|kontext|(^|[\\/])edit([\\/])/i.test(name)
+      )
+        continue;
       const key = name.replaceAll('\\', '/');
       if (seen.has(key)) continue;
       seen.add(key);
@@ -324,6 +246,16 @@ export function catalog(
       });
     }
   return sortModelEntries(entries, modelOrder);
+}
+export function unrecognizedModels(
+  info: ObjectInfo | null,
+  assignments: FamilyAssignments = {},
+): string[] {
+  const found = new Set<string>();
+  for (const source of modelSources)
+    for (const name of comboOptions(info, source.loader, source.field))
+      if (!assetFamily('model', name, assignments)) found.add(name.replaceAll('\\', '/'));
+  return [...found].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 }
 export function sortModelEntries(entries: ModelEntry[], modelOrder: string[] = []): ModelEntry[] {
   const compareDefault = (a: ModelEntry, b: ModelEntry) => {
@@ -363,6 +295,17 @@ export function compatibleAssets(
   family: ModelFamily,
   assignments: FamilyAssignments = {},
 ): string[] {
+  const automatic = generationProfile(family).automatic;
+  if (automatic) {
+    if (kind === 'lora') return [];
+    return [
+      ...new Set(
+        automatic.assets[kind === 'clip' ? 'clip1' : kind === 'audio' ? 'audioVae' : 'vae'].concat(
+          kind === 'clip' ? automatic.assets.clip2 : [],
+        ),
+      ),
+    ];
+  }
   const names =
     kind === 'lora'
       ? comboOptions(info, 'LoraLoaderModelOnly', 'lora_name').concat(
@@ -381,28 +324,23 @@ export function compatibleAssets(
           );
   return [...new Set(names)].filter((name) => {
     const n = name.replaceAll('\\', '/').toLowerCase();
-    // LTX 2.5 needs a video VAE and an audio VAE; both are classified as VAE.
-    if (kind === 'audio' || (kind === 'vae' && family === 'ltx2')) {
-      if (family !== 'ltx2' || /audio/.test(n) !== (kind === 'audio')) return false;
-      const assigned = assignments['vae:' + name];
-      if (families.some((f) => f.id === assigned)) return assigned === family;
-      return /ltx[ ._-]?2/.test(n) && /vae/.test(n);
+    const profile = generationProfile(family);
+    if (kind === 'audio' && !profile.audio) return false;
+    const assigned = assignments[(kind === 'audio' ? 'vae' : kind) + ':' + name];
+    if (families.some((f) => f.id === assigned)) {
+      if (
+        profile.video &&
+        (kind === 'audio' || kind === 'vae') &&
+        /audio/.test(n) !== (kind === 'audio')
+      )
+        return false;
+      return assigned === family;
     }
-    const assigned = assignments[kind + ':' + name];
-    if (families.some((f) => f.id === assigned)) return assigned === family;
     if (kind === 'lora') return inferFamily(name) === family;
-    if (kind === 'clip') {
-      if (family === 'flux')
-        return /clip_l|t5xxl|t5[-_]/.test(n) && !/(wan|qwen|krea2|moss)/.test(n);
-      if (family === 'krea2') return /qwen3[._-]?vl[_ .-]?4b/.test(n);
-      if (family === 'moss') return /qwen3[._-]?5[_ .-]?9b/.test(n);
-      if (family === 'ltx2') return /gemma/.test(n);
-      return /qwen3[._-]?vl[_ .-]?8b/.test(n);
-    }
-    if (family === 'flux') return /(^|\/)ae\.[^.]+$/.test(n) && !/flux2/.test(n);
-    if (family === 'krea2') return /qwen_image_vae|wan_2[._]1_vae/.test(n);
-    if (family === 'moss') return /flux2.*vae/.test(n);
-    return /qwen.*2[._-]?1.*vae|qwen.*vae.*2[._-]?1/.test(n);
+    if (kind === 'clip')
+      return profile.clip.test(n) && (family !== 'flux' || !/(wan|qwen|krea2|moss)/.test(n));
+    if (kind === 'audio') return profile.audio?.test(n) || false;
+    return profile.vae.test(n);
   });
 }
 export function encoderLoader(s: Generation) {
@@ -421,6 +359,29 @@ export function selectModel(
   info: ObjectInfo | null,
   assignments: FamilyAssignments = {},
 ): Generation {
+  const automatic = generationProfile(entry.family).automatic;
+  if (automatic)
+    return {
+      ...s,
+      ...(s.architecture === entry.family ? {} : automatic.defaults),
+      architecture: entry.family,
+      model: entry.name,
+      modelLoader: entry.loader,
+      batch: 1,
+      automaticProfile: automatic,
+      workflow: null,
+      upscale: null,
+      finish: null,
+      loras: [],
+      clip1: automatic.assets.clip1[0] || '',
+      clip2: automatic.assets.clip2[0] || '',
+      vae: automatic.assets.vae[0] || '',
+      audioVae: automatic.assets.audioVae[0] || '',
+      firstFrame: s.architecture === entry.family ? s.firstFrame : null,
+      editSource: s.architecture === entry.family ? s.editSource : undefined,
+      identityImage: null,
+      identityLock: false,
+    };
   const profile = families.find((f) => f.id === entry.family)!;
   const clips = compatibleAssets(info, 'clip', entry.family, assignments),
     vaes = compatibleAssets(info, 'vae', entry.family, assignments),
@@ -443,7 +404,19 @@ export function selectModel(
           : imageSize;
   return {
     ...s,
+    automaticProfile: undefined,
     ...size,
+    ...(!same && entry.family === 'minimax_h3'
+      ? {
+          width: 864,
+          height: 480,
+          fps: 24,
+          seconds: 5,
+          identityLock: false,
+          identityImage: null,
+          firstFrame: null,
+        }
+      : {}),
     architecture: entry.family,
     model: entry.name,
     modelLoader: entry.loader,
@@ -470,17 +443,16 @@ export function selectModel(
         : entry.family === 'krea2'
           ? vaes.find((v) => /qwen_image_vae/i.test(v)) || vaes[0] || ''
           : vaes[0] || '',
-    audioVae:
-      entry.family === 'ltx2'
-        ? same && s.audioVae && audios.includes(s.audioVae)
-          ? s.audioVae
-          : audios[0] || ''
-        : '',
+    audioVae: isVideoFamily(entry.family)
+      ? same && s.audioVae && audios.includes(s.audioVae)
+        ? s.audioVae
+        : audios[0] || ''
+      : '',
     ...(retune || isArtifactProneSampler(s.sampler)
       ? {
           ...modelDefaults(entry.family, entry.name),
           sampler: qualityProfiles[entry.family].sampler,
-          scheduler: 'simple',
+          scheduler: qualityProfiles[entry.family].scheduler,
           denoise: 1,
         }
       : {}),
@@ -505,6 +477,10 @@ export function validateSelection(
   if (!entry) throw new Error('지원하는 계열에서 모델을 선택해 주세요');
   if (entry.family !== s.architecture)
     throw new Error('모델 계열을 확인하고 모델을 다시 선택해 주세요');
+  if (generationProfile(s.architecture).automatic) {
+    generationProfile(s.architecture).validate?.(s);
+    return;
+  }
   for (const l of s.loras)
     if (!compatibleAssets(info, 'lora', s.architecture, assignments).includes(l.name))
       throw new Error('선택한 계열에 맞는 LoRA를 다시 선택해 주세요');
@@ -514,7 +490,7 @@ export function validateSelection(
     !clips.includes(s.clip1) ||
     (s.architecture === 'flux' && !clips.includes(s.clip2)) ||
     !vaes.includes(s.vae) ||
-    (s.architecture === 'ltx2' &&
+    (isVideoFamily(s.architecture) &&
       !compatibleAssets(info, 'audio', s.architecture, assignments).includes(s.audioVae || ''))
   )
     throw new Error('선택한 계열의 텍스트 인코더와 VAE 설치를 확인해 주세요');

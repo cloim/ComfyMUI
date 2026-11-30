@@ -9,6 +9,7 @@ async function connect(page: Page) {
   await page.getByRole('button', { name: '저장하고 연결 확인' }).click();
   await expect(page.getByText('서버에 연결했어요')).toBeVisible();
   await page.goto('/create');
+  await page.locator('summary').filter({ hasText: '프롬프트' }).click();
   await page.evaluate(() => document.fonts.ready);
   await expect(page.getByRole('combobox', { name: '모델', exact: true })).not.toHaveValue('');
   await expect(page.getByTestId('generate')).toBeEnabled();

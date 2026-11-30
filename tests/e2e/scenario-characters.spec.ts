@@ -1,4 +1,11 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Request } from '@playwright/test';
+
+// Prompt writing also goes through /comfy/prompt as a TextGenerate graph; these checks
+// look only at image generations.
+const isGeneration = (request: Request) =>
+  request.url().endsWith('/comfy/prompt') &&
+  request.method() === 'POST' &&
+  request.postDataJSON()?.prompt?.['3']?.class_type !== 'TextGenerate';
 
 // scenario.spec.ts starts from an empty scenario list, so nothing is left behind.
 test.beforeEach(async ({ request }) => {
@@ -25,10 +32,7 @@ async function connect(page: Page) {
   await expect(page.getByText('서버에 연결했어요')).toBeVisible();
 }
 
-const nextPrompt = (page: Page) =>
-  page.waitForRequest(
-    (request) => request.url().endsWith('/comfy/prompt') && request.method() === 'POST',
-  );
+const nextPrompt = (page: Page) => page.waitForRequest((request) => isGeneration(request));
 
 test('캐릭터의 얼굴·전신 정면 이미지를 올리거나 묘사로 생성한다', async ({ page }) => {
   await connect(page);

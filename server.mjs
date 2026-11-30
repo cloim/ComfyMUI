@@ -8,7 +8,7 @@ import { resolve, join, dirname, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { openStateDb, STATE_KEY } from './state-db.mjs';
 import { objectInfoMiddleware } from './object-info.mjs';
-import { scenarioPromptApp } from './scenario-prompt.mjs';
+import { automaticProfileService } from './auto-profiles.mjs';
 
 const app = express();
 const upstream = process.env.COMFY_URL || 'http://127.0.0.1:8188';
@@ -50,8 +50,6 @@ function validateThumbParams(filename, subfolder, type) {
   }
   return true;
 }
-
-app.use(scenarioPromptApp(sameOrigin, { store: stateDb }));
 
 // Cache files are named <hash of the image>-<version>.webp so a reused file name with a
 // new version never gets the old thumbnail, and every version can be removed together.
@@ -320,7 +318,9 @@ const downloadProxy = createProxyMiddleware({
     },
   },
 });
-app.use(objectInfoMiddleware(upstream, { prewarm: true }));
+const automaticProfiles = automaticProfileService(upstream, { enabled: process.env.STATE_TEST_RESET !== '1', cacheDir: join(dirname(process.env.STATE_DB || resolve('data/comfymui.db')), 'generation-profiles') });
+app.use(automaticProfiles.middleware);
+app.use(objectInfoMiddleware(upstream, { prewarm: true, onInfo: automaticProfiles.observe }));
 app.use('/comfy', downloadProxy);
 app.use('/comfy', proxy);
 app.use(

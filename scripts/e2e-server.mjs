@@ -357,7 +357,7 @@ schema.KSamplerSelect = {
   input: { required: { sampler_name: choices(['euler', 'euler_ancestral', 'heun']) } },
 };
 schema.SaveVideo = { input: { required: {} }, output_node: true };
-// The create screen's prompt helper generates text with a Qwen3-VL encoder.
+// The prompt helpers generate text with a Qwen3-VL encoder through TextGenerate.
 schema.TextGenerate = { input: { required: {} } };
 schema.PreviewAny = { input: { required: { source: ['*'] } }, output_node: true };
 const mock = createServer(async (req, res) => {
@@ -372,12 +372,6 @@ const mock = createServer(async (req, res) => {
   if (url.pathname === '/view' || url.pathname === '/api/lm/previews') {
     res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'no-store' });
     return res.end(MOCK_IMAGE_SVG);
-  }
-  // OpenAI-compatible model list for the Settings AI connection check.
-  if (req.method === 'GET' && url.pathname === '/v1/models') {
-    if (req.headers.authorization && req.headers.authorization !== 'Bearer e2e-key')
-      return send({ error: 'Invalid key' }, 401);
-    return send({ object: 'list', data: [{ id: 'scenario-test-model' }, { id: 'other-model' }] });
   }
   if (req.method === 'GET' && url.pathname === '/api/lm/loras/list') {
     let items = [...mockLoras];
@@ -667,16 +661,6 @@ const mock = createServer(async (req, res) => {
       data = JSON.parse(body);
     } catch {
       return send({ error: { message: 'Invalid JSON body' } }, 400);
-    }
-    if (url.pathname === '/v1/chat/completions') {
-      if (data.model !== 'scenario-test-model') return send({ error: 'Invalid model' }, 400);
-      const scene = JSON.parse(data.messages[1].content);
-      const isEdit = data.messages[0].content.includes('<image1>');
-      return send({
-        choices: [
-          { message: { content: `${isEdit ? 'Edit <image1>' : 'Scene'}: ${scene.description}` } },
-        ],
-      });
     }
     if (url.pathname === '/userdata/comfymui-state.json') {
       globalThis.__legacyState = data && typeof data.entries === 'object' ? data : null;
@@ -1014,13 +998,19 @@ const mock = createServer(async (req, res) => {
     if (j?.assist) {
       if (Date.now() - j.start < 300) return send({});
       const instruction = String(j.prompt['3'].inputs.prompt);
-      const text = instruction.includes('image-editing')
-        ? '"Change the hair to platinum blonde; keep the face, pose and background."'
-        : instruction.includes('first frame of a video')
-          ? 'She slowly turns toward the camera as the light flickers.'
-          : instruction.includes('Recreate the photo')
-            ? 'Prompt: A woman by a rainy window, recreated in warm light.'
-            : 'A detailed mock prompt about a quiet harbor at dawn.';
+      // The scenario AI prompt sends its scene data as JSON after "Scene data: ".
+      const scene = instruction.includes('ComfyUI storyboard')
+        ? JSON.parse(instruction.slice(instruction.indexOf('Scene data: ') + 12))
+        : null;
+      const text = scene
+        ? `${instruction.includes('<image1>') ? 'Edit <image1>' : 'Scene'}: ${scene.description}`
+        : instruction.includes('image-editing')
+          ? '"Change the hair to platinum blonde; keep the face, pose and background."'
+          : instruction.includes('first frame of a video')
+            ? 'She slowly turns toward the camera as the light flickers.'
+            : instruction.includes('Recreate the photo')
+              ? 'Prompt: A woman by a rainy window, recreated in warm light.'
+              : 'A detailed mock prompt about a quiet harbor at dawn.';
       return send({
         [id]: {
           outputs: { 4: { text: [text] } },
@@ -1119,6 +1109,4 @@ process.env.PORT = '4174';
 process.env.COMFY_OUTPUT_DIR = outputDir;
 process.env.STATE_DB = join(mkdtempSync(join(tmpdir(), 'comfymui-e2e-state-')), 'state.db');
 process.env.STATE_TEST_RESET = '1';
-process.env.SCENARIO_AI_BASE_URL = 'http://127.0.0.1:8799/v1';
-process.env.SCENARIO_AI_MODEL = 'scenario-test-model';
 await import('../server.mjs');

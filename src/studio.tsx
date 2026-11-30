@@ -38,6 +38,7 @@ import {
 } from './domain';
 import {
   normalizeBase,
+  fetchInfo,
   request,
   submit,
   completedJobPatch,
@@ -50,10 +51,13 @@ import {
 } from './api';
 import { startConnection } from './connection';
 import { fitVideoSize, videoOptions } from './ltx';
+import { generationProfile, replaceAutomaticProfiles } from './generation-profiles';
+import type { AutomaticProfileStatus } from './automatic-profile';
 import {
   assistEncoder,
   assistInstruction,
   buildAssistWorkflow,
+  NO_TEXT_ENCODER,
   fitImageSize,
   runAssist,
   type AssistMode,
@@ -61,6 +65,7 @@ import {
 import { fetchLoraList, extractLoraTriggerWords } from './lora-manager';
 import {
   catalog,
+  selectedEntry,
   selectModel,
   validateSelection,
   families,
@@ -253,6 +258,10 @@ function useStudioState() {
     DEFAULT_PROMPTS,
     { shared: true },
   );
+  // The text encoder the prompt helpers use; '' picks one automatically.
+  const [textEncoder, setTextEncoder] = usePersisted<string>('cm-text-encoder', '', {
+    shared: true,
+  });
   const [promptAssemble, setPromptAssemble, assembleError] = usePersisted<PromptAssembleElement[]>(
     'cm-prompt-assemble',
     DEFAULT_PROMPT_ASSEMBLE,
@@ -348,11 +357,13 @@ function useStudioState() {
   connectionRef.current = connection;
   const [reconnectSeq, setReconnectSeq] = useState(0);
   const forceInfoRefresh = useRef(false);
+  const forceProfileRefresh = useRef(false);
   const reconnect = useCallback(() => {
     setReconnectSeq((s) => s + 1);
   }, []);
   const refreshModels = useCallback(() => {
     forceInfoRefresh.current = true;
+    forceProfileRefresh.current = true;
     reconnect();
   }, [reconnect]);
   const [remoteHydrated, setRemoteHydrated] = useState(false);
@@ -362,6 +373,12 @@ function useStudioState() {
   // Bumped when a model or LoRA download lands so library screens reload.
   const [libraryRevision, setLibraryRevision] = useState(0);
   const [info, setInfo] = useState<ObjectInfo | null>(null);
+  const [automaticProfiles, setAutomaticProfiles] = useState<AutomaticProfileStatus>({
+    profiles: [],
+    pending: [],
+    scanning: false,
+    error: '',
+  });
   const [connectionState, setConnectionState] = useState<'connecting' | 'connected' | 'error'>(
     'connecting',
   );
@@ -459,7 +476,7 @@ function useStudioState() {
       next = { ...next, positive: defaults.positive };
       patched = true;
     }
-    if (isArtifactProneSampler(next.sampler)) {
+    if (!next.architecture.startsWith('auto:') && isArtifactProneSampler(next.sampler)) {
       const prof = families.find((f) => f.id === next.architecture);
       next = {
         ...next,
@@ -514,6 +531,47 @@ function useStudioState() {
     );
   }, [connection.base, online, reconnectSeq]);
   useEffect(() => {
+    if (connection.base !== '/comfy' || connectionState !== 'connected') return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    let fingerprint = '';
+    let profileFingerprint = '';
+    const controller = new AbortController();
+    async function update() {
+      try {
+        const force = forceProfileRefresh.current;
+        forceProfileRefresh.current = false;
+        const response = await fetch(`/api/generation-profiles${force ? '?refresh=1' : ''}`, {
+          signal: controller.signal,
+        });
+        if (!response.ok) return;
+        const status: AutomaticProfileStatus = await response.json();
+        if (stopped || !Array.isArray(status.profiles)) return;
+        const next = JSON.stringify(status);
+        if (next !== fingerprint) {
+          fingerprint = next;
+          if (!status.scanning && status.ready !== false) replaceAutomaticProfiles(status.profiles);
+          setAutomaticProfiles(status);
+          const profileNext = JSON.stringify(status.profiles);
+          if (profileNext !== profileFingerprint) {
+            profileFingerprint = profileNext;
+            const fresh = await fetchInfo(connection.base, controller.signal, true);
+            if (!stopped) setInfo(fresh);
+          } else setInfo((current) => (current ? { ...current } : current));
+        }
+        timer = setTimeout(update, status.scanning ? 1500 : 30000);
+      } catch {
+        if (!stopped) timer = setTimeout(update, 30000);
+      }
+    }
+    void update();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [connection.base, connectionState, reconnectSeq, libraryRevision]);
+  useEffect(() => {
     if (!online || connectionState !== 'error') return;
     const timer = setInterval(() => {
       if (document.visibilityState !== 'hidden') {
@@ -533,14 +591,20 @@ function useStudioState() {
           e.loader === (s.modelLoader || 'CheckpointLoaderSimple') &&
           e.family === s.architecture,
       );
-      const entry = current || list.find((e) => e.family === s.architecture) || list[0];
+      const entry =
+        current ||
+        list.find(
+          (e) => e.name === s.model && e.loader === (s.modelLoader || 'CheckpointLoaderSimple'),
+        ) ||
+        list.find((e) => e.family === s.architecture) ||
+        list[0];
       if (!entry) return s;
       const aligned = selectModel(s, entry, info, familyAssignments);
       // The high-quality finish starts on once an upscale model is installed; turning it
       // off stores null, which stays off.
       const upscalers = options(info, 'UpscaleModelLoader', 'model_name');
       const upscaler = preferredUpscaleModel(upscalers);
-      if (aligned.finish === undefined) {
+      if (!generationProfile(aligned.architecture).automatic && aligned.finish === undefined) {
         if (upscaler) aligned.finish = { model: upscaler, ...finishDefaults };
       } else if (aligned.finish && upscaler && !upscalers.includes(aligned.finish.model)) {
         aligned.finish = { ...aligned.finish, model: upscaler };
@@ -915,59 +979,47 @@ function useStudioState() {
     }
   }
 
-  // The prompt helper reads the idea, and the photo when there is one, with a Qwen3-VL
-  // text encoder in ComfyUI and writes the prompt. It also switches to the model the mode
-  // needs: Qwen 2.1 to edit a photo, the video model to animate it.
+  // The prompt helper reads the idea, and the photo when there is one, with the text
+  // encoder chosen in Settings > AI (in ComfyUI) and writes the prompt. It also switches to the model the mode
+  // follows the selected model, with an optional photo as its reference.
   async function writeWithAssist({
-    mode,
     idea,
     photo,
-    andGenerate,
+    count = 1,
     signal,
   }: {
-    mode: AssistMode;
     idea: string;
     photo?: { file: File; width: number; height: number };
-    andGenerate: boolean;
+    count?: number;
     signal?: AbortSignal;
   }): Promise<boolean> {
     if (connectionState !== 'connected') {
       notify('ComfyUI 서버 연결을 확인해 주세요');
       return false;
     }
-    const encoder = assistEncoder(info);
-    if (!encoder) {
-      notify(
-        '프롬프트를 쓸 Qwen3-VL 텍스트 인코더가 없어요. Krea2용 qwen3vl 4b 또는 Qwen 2.1용 qwen3vl 8b를 설치해 주세요',
-      );
+    const encoder = assistEncoder(info, textEncoder);
+    if (!encoder && !settingsRef.current.architecture.startsWith('auto:')) {
+      notify(NO_TEXT_ENCODER);
       return false;
     }
     const start = settingsRef.current;
-    const list = catalog(info, familyAssignments, modelOrder);
-    const matches = (want: (family: string) => boolean) =>
-      want(start.architecture)
-        ? list.find((e) => e.name === start.model && e.family === start.architecture) ||
-          list.find((e) => want(e.family))
-        : list.find((e) => want(e.family));
-    const entry =
-      mode === 'edit'
-        ? matches((f) => f === 'qwen21')
-        : mode === 'motion'
-          ? matches(isVideoFamily)
-          : mode === 'remake'
-            ? matches((f) => !isVideoFamily(f))
-            : matches((f) => f === start.architecture);
-    if (!entry) {
-      notify(
-        mode === 'edit'
-          ? '사진을 고치려면 Qwen 2.1 모델이 필요해요'
-          : mode === 'motion'
-            ? '영상을 만들려면 LTX 영상 모델이 필요해요'
-            : '사용할 이미지 모델이 없어요',
-      );
+    const entry = selectedEntry(start, info, familyAssignments);
+    if (!entry || entry.family !== start.architecture) {
+      notify('생성할 모델을 선택해 주세요');
       return false;
     }
-    const switching = entry.family !== start.architecture || entry.name !== start.model;
+    const mode: AssistMode = !photo
+      ? 'write'
+      : isVideoFamily(entry.family)
+        ? 'motion'
+        : entry.family === 'qwen21'
+          ? 'edit'
+          : 'remake';
+    const automatic = generationProfile(entry.family).automatic;
+    if (automatic && photo && !automatic.bindings.some((b) => b.key === 'photo')) {
+      notify('이 모델의 공식 템플릿은 사진을 해제하면 만들 수 있어요');
+      return false;
+    }
     try {
       const image = photo
         ? await uploadImage(connection.base, photo.file, 'assist', newId())
@@ -991,38 +1043,44 @@ function useStudioState() {
         mode,
         idea,
         family: entry.family,
+        referenceVideo: entry.family === 'minimax_h3' && /ref2v/i.test(entry.name),
         triggers,
         audio: isVideoFamily(entry.family) && videoOptions(start).audio,
       });
-      const text = await runAssist(
-        connection.base,
-        buildAssistWorkflow(encoder, instruction, mode, image),
-        { signal },
-      );
-      const current = settingsRef.current;
-      const next: Generation = {
-        ...(switching ? selectModel(current, entry, info, familyAssignments) : current),
-        positive: text,
-      };
+      const text = encoder
+        ? await runAssist(connection.base, buildAssistWorkflow(encoder, instruction, mode, image), {
+            signal,
+          })
+        : idea.trim();
+      const next: Generation = { ...start, workflow: null, upscale: null, positive: text };
+      delete next.editReferences;
+      delete next.firstFrame;
+      delete next.identityImage;
+      if (!photo) next.identityLock = false;
       if (mode === 'edit' && image) next.editSource = image;
       else delete next.editSource;
+      if (automatic && image && mode === 'remake') next.editSource = image;
       if (photo && (mode === 'remake' || mode === 'edit'))
         Object.assign(next, fitImageSize(photo.width, photo.height));
+      if (automatic) {
+        next.width = Math.max(64, Math.round(next.width / automatic.multiple) * automatic.multiple);
+        next.height = Math.max(
+          64,
+          Math.round(next.height / automatic.multiple) * automatic.multiple,
+        );
+      }
       if (mode === 'motion' && photo && image) {
         // Long sides above 1280px take minutes on an 8GB GPU, so photos are scaled to that.
         const k = Math.min(1, 1280 / Math.max(photo.width, photo.height));
-        Object.assign(next, fitVideoSize(photo.width * k, photo.height * k));
+        Object.assign(
+          next,
+          generationProfile(entry.family).videoControls!.fit(photo.width * k, photo.height * k),
+        );
         next.firstFrame = { base: connection.base, image };
       }
       setSettings(next);
-      if (andGenerate) return await generate(next);
-      notify(
-        mode === 'edit'
-          ? '사진을 고칠 지시문을 썼어요'
-          : mode === 'motion'
-            ? '영상 프롬프트를 썼어요'
-            : '프롬프트를 썼어요',
-      );
+      if (count <= 1) return await generate(next);
+      await enqueueBatch(count, next);
       return true;
     } catch (error) {
       if ((error as Error).name !== 'AbortError') notify((error as Error).message);
@@ -1266,7 +1324,7 @@ function useStudioState() {
     notify,
     onFinished: (_download, outcome) => {
       if (outcome === 'completed' || outcome === 'unknown') {
-        setConnection((c) => ({ ...c }));
+        refreshModels();
         setLibraryRevision((n) => n + 1);
       }
     },
@@ -1552,6 +1610,8 @@ function useStudioState() {
     setDefaultPrompts,
     promptAssemble,
     setPromptAssemble,
+    textEncoder,
+    setTextEncoder,
     selectedAssembleId,
     setSelectedAssembleId,
     modelOrder,
@@ -1572,6 +1632,7 @@ function useStudioState() {
     setFamilyAssignments,
     reconnect,
     refreshModels,
+    automaticProfiles,
     connect,
     notice,
     notify,

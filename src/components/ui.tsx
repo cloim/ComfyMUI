@@ -957,13 +957,32 @@ export function Section({
   children,
   action,
   help,
+  collapsible = false,
 }: {
   title: string;
   icon: LucideIcon;
   children: ReactNode;
   action?: ReactNode;
   help?: ReactNode;
+  collapsible?: boolean;
 }) {
+  if (collapsible) {
+    return (
+      <details className="panel group/section">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-2.5 [&::-webkit-details-marker]:hidden">
+          <h2 className="flex items-center gap-2 text-sm font-bold">
+            <Icon size={15} className="text-muted" />
+            {title}
+          </h2>
+          <span className="flex items-center gap-2">
+            {action}
+            <ChevronDown size={15} className="text-muted group-open/section:rotate-180" />
+          </span>
+        </summary>
+        <div className="mt-3">{children}</div>
+      </details>
+    );
+  }
   return (
     <section className="panel">
       <div className="mb-3 flex items-center justify-between gap-2.5">

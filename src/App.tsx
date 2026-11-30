@@ -4,7 +4,7 @@ import { Sparkles, Images, Settings2, WifiOff, Check, Box, Clapperboard } from '
 import { StudioProvider, useStudio } from './studio';
 import { IconButton } from './components/ui';
 import { HeaderSlotProvider } from './components/HeaderActions';
-import Create, { GenerateControls } from './screens/Create';
+import Create, { QueueControls } from './screens/Create';
 import Gallery from './screens/Gallery';
 import ModelLibrary from './screens/ModelLibrary';
 import Settings from './screens/Settings';
@@ -182,7 +182,7 @@ function Shell() {
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             <ConnectionBadge state={connectionState} className="hidden sm:flex md:hidden" />
-            {location.pathname === '/create' && <GenerateControls />}
+            {location.pathname === '/create' && <QueueControls />}
             <div
               ref={setHeaderSlot}
               data-header-actions

@@ -33,38 +33,37 @@ test('모델 메뉴는 Checkpoints와 LoRA 탭으로 나뉘고 기존 LoRA 주�
   await expect(page.getByRole('tab', { name: 'LoRA' })).toHaveAttribute('aria-selected', 'true');
 });
 
-test('설정의 AI 연결로 모델을 불러오고 저장하며 키는 다시 표시하지 않는다', async ({ page }) => {
+test('설정의 AI 텍스트 모델에서 ComfyUI 텍스트 인코더를 고른다', async ({ page }) => {
+  await page.goto('/settings');
+  await page.getByRole('button', { name: '저장하고 연결 확인' }).click();
+  await expect(page.getByText('서버에 연결했어요')).toBeVisible();
   await page.goto('/settings?tab=ai');
-  const tab = page.getByRole('tab', { name: 'AI 연결' });
-  await expect(tab).toHaveAttribute('aria-selected', 'true');
-  // The e2e server provides the connection through SCENARIO_AI_* until one is saved.
-  await expect(page.getByText('서버 환경변수 사용 중')).toBeVisible();
-  const address = page.getByRole('textbox', { name: 'AI API 주소' });
-  await expect(address).toHaveValue('http://127.0.0.1:8799/v1');
+  await expect(page.getByRole('tab', { name: 'AI 텍스트 모델' })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  const select = page.getByLabel('AI 텍스트 인코더');
+  // Automatic picks the 4B Qwen3-VL first; the LTX Gemma encoder cannot write and is not listed.
+  await expect(select.locator('option').first()).toHaveText(/자동 \(Qwen3-VL 4B · /);
+  await expect(select.locator('option', { hasText: 'Qwen3-VL 8B' })).toHaveCount(1);
+  await expect(select.locator('option', { hasText: 'Qwen3.5' })).toHaveCount(1);
+  await expect(select.locator('option', { hasText: /gemma/i })).toHaveCount(0);
 
-  const key = page.getByLabel('AI API 키');
-  await key.fill('wrong-key');
-  await page.getByRole('button', { name: '연결 확인 및 모델 불러오기' }).click();
-  await expect(page.getByText('API 키를 확인해 주세요')).toBeVisible();
-
-  await key.fill('e2e-key');
-  await page.getByRole('button', { name: '연결 확인 및 모델 불러오기' }).click();
-  await expect(page.getByText('서버에 연결했어요 · 모델 2개')).toBeVisible();
-  await page.getByRole('button', { name: 'scenario-test-model', exact: true }).click();
-  await expect(page.getByLabel('AI 텍스트 모델')).toHaveValue('scenario-test-model');
-  await page.getByRole('button', { name: '저장', exact: true }).click();
-  await expect(page.getByText('AI 연결 설정을 저장했어요')).toBeVisible();
-  await expect(page.getByText('설정됨', { exact: true })).toBeVisible();
-  await expect(key).toHaveValue('');
-  await expect(key).toHaveAttribute('placeholder', /저장된 키 사용 중/);
-
-  const state = await page.request.get('/api/settings/ai');
-  const body = await state.json();
-  expect(body).toMatchObject({ model: 'scenario-test-model', hasKey: true, source: 'saved' });
-  expect(JSON.stringify(body)).not.toContain('e2e-key');
-
-  // The stored key is reused for the saved address without typing it again.
+  const eight = await select.locator('option', { hasText: 'Qwen3-VL 8B' }).getAttribute('value');
+  await select.selectOption(eight!);
   await page.reload();
-  await page.getByRole('button', { name: '연결 확인 및 모델 불러오기' }).click();
-  await expect(page.getByText('서버에 연결했어요 · 모델 2개')).toBeVisible();
+  await expect(page.getByLabel('AI 텍스트 인코더')).toHaveValue(eight!);
+
+  // The create screen's helper then loads the chosen encoder.
+  let encoder = '';
+  page.on('request', (r) => {
+    const body = r.postDataJSON?.();
+    if (r.url().endsWith('/prompt') && body?.prompt?.['3']?.class_type === 'TextGenerate')
+      encoder = body.prompt['1'].inputs.clip_name;
+  });
+  await page.goto('/create');
+  await page.getByRole('textbox', { name: '만들고 싶은 것' }).fill('조용한 항구의 새벽');
+  await page.getByRole('button', { name: '만들기', exact: true }).click();
+  await expect(page.locator('#positive')).toHaveValue(/quiet harbor/);
+  expect(encoder).toBe(eight);
 });

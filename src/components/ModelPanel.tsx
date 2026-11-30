@@ -1,19 +1,19 @@
-import { useMemo, useState } from 'react';
-import { Box, RefreshCw, Tags } from 'lucide-react';
+import { useMemo, type ReactNode } from 'react';
+import { Box, RefreshCw } from 'lucide-react';
 import { useStudioSelector } from '../studio';
-import { options } from '../domain';
 import {
   catalog,
   compatibleAssets,
   families,
   selectModel,
   selectedEntry,
-  assetFamily,
+  unrecognizedModels,
   type ModelFamily,
 } from '../models';
-import { Section, Picker, Field, IconButton, Modal, SelectControl } from './ui';
+import { Section, Picker, Field, IconButton, SelectControl } from './ui';
+import { generationProfile } from '../generation-profiles';
 
-export default function ModelPanel() {
+export default function ModelPanel({ children }: { children?: ReactNode }) {
   const {
     settings: s,
     setSettings,
@@ -23,6 +23,7 @@ export default function ModelPanel() {
     modelOrder,
     refreshModels,
     notify,
+    automaticProfiles,
   } = useStudioSelector((s) => ({
     settings: s.settings,
     setSettings: s.setSettings,
@@ -32,27 +33,45 @@ export default function ModelPanel() {
     modelOrder: s.modelOrder,
     refreshModels: s.refreshModels,
     notify: s.notify,
+    automaticProfiles: s.automaticProfiles,
   }));
-  const [classify, setClassify] = useState(false);
   const entries = useMemo(
     () => catalog(info, familyAssignments, modelOrder),
     [info, familyAssignments, modelOrder],
   );
+  const unrecognized = [
+    ...new Set([
+      ...unrecognizedModels(info, familyAssignments),
+      ...automaticProfiles.pending
+        .filter(
+          (p) =>
+            !entries.some(
+              (entry) => entry.name.replaceAll('\\', '/') === p.name.replaceAll('\\', '/'),
+            ),
+        )
+        .map((p) => p.name.replaceAll('\\', '/')),
+    ]),
+  ];
   const familyModels = entries.filter((e) => e.family === s.architecture);
   const visible = familyModels;
   const selected = selectedEntry(s, info, familyAssignments);
   const clips = compatibleAssets(info, 'clip', s.architecture, familyAssignments);
   const vaes = compatibleAssets(info, 'vae', s.architecture, familyAssignments);
   const audios = compatibleAssets(info, 'audio', s.architecture, familyAssignments);
-  const ltx2 = s.architecture === 'ltx2';
-  const encodersReady =
-    Boolean(s.clip1) &&
-    Boolean(s.vae) &&
-    (s.architecture !== 'flux' || Boolean(s.clip2)) &&
-    (!ltx2 || Boolean(s.audioVae));
+  const video = families.some((f) => f.id === s.architecture && f.video);
+  const automatic = generationProfile(s.architecture).automatic;
+  const encodersReady = automatic
+    ? true
+    : Boolean(s.clip1) &&
+      Boolean(s.vae) &&
+      (s.architecture !== 'flux' || Boolean(s.clip2)) &&
+      (!video || Boolean(s.audioVae));
   const familyOption = (f: (typeof families)[number]) => (
     <option key={f.id} value={f.id}>
       {f.label} ({entries.filter((e) => e.family === f.id).length})
+      {f.automatic && families.some((other) => other.id !== f.id && other.label === f.label)
+        ? ` | ${f.automatic.models[0].name.replaceAll('\\', '/').split('/').pop()}`
+        : ''}
     </option>
   );
   function chooseFamily(family: ModelFamily) {
@@ -79,15 +98,10 @@ export default function ModelPanel() {
   return (
     <>
       <Section
-        title="모델 계열과 모델"
+        title="모델"
         icon={Box}
         action={
           <div className="-my-1.5 -mr-1 flex items-center">
-            <IconButton
-              icon={Tags}
-              label="모델과 LoRA 계열 분류"
-              onClick={() => setClassify(true)}
-            />
             <IconButton
               icon={RefreshCw}
               label="설치 목록 새로고침"
@@ -144,12 +158,20 @@ export default function ModelPanel() {
           </div>
           {connectionState !== 'connecting' && !visible.length && (
             <p className="text-2xs leading-relaxed text-muted">
-              이 계열의 모델이 없어요 | 다른 계열이나 계열 분류를 확인해 주세요
+              이 계열의 모델이 없어요 | 다른 계열을 선택해 주세요
             </p>
           )}
           {s.model && (!selected || selected.family !== s.architecture) && (
             <p role="status" className="text-xs text-red-700">
               현재 계열에서 모델을 다시 선택해 주세요
+            </p>
+          )}
+          {automatic && (
+            <p className="text-2xs leading-relaxed text-muted">
+              공식 템플릿으로 자동 등록됐어요 |{' '}
+              <a className="underline" href={automatic.source.url} target="_blank" rel="noreferrer">
+                연결된 템플릿
+              </a>
             </p>
           )}
           <details className="rounded-lg bg-paper p-3" open={!encodersReady || undefined}>
@@ -160,33 +182,46 @@ export default function ModelPanel() {
               </span>
             </summary>
             <div className="mt-3 flex flex-col gap-2.5">
-              <Field label={s.architecture === 'flux' ? 'CLIP L' : '텍스트 인코더'}>
-                <Picker
-                  label={s.architecture === 'flux' ? 'CLIP L' : '텍스트 인코더'}
-                  value={s.clip1}
-                  items={s.architecture === 'flux' ? clips.filter((v) => /clip_l/i.test(v)) : clips}
-                  onChange={(clip1) => setSettings((prev) => ({ ...prev, clip1 }))}
-                />
-              </Field>
-              {s.architecture === 'flux' && (
-                <Field label="T5 텍스트 인코더">
+              {automatic && !automatic.assets.clip1.length && !automatic.assets.vae.length && (
+                <p className="text-2xs text-muted">모델에 포함된 텍스트 인코더와 VAE를 사용해요</p>
+              )}
+              {(!automatic || automatic.assets.clip1.length > 0) && (
+                <Field label={s.architecture === 'flux' ? 'CLIP L' : '텍스트 인코더'}>
                   <Picker
-                    label="T5"
+                    label={s.architecture === 'flux' ? 'CLIP L' : '텍스트 인코더'}
+                    value={s.clip1}
+                    items={
+                      automatic
+                        ? automatic.assets.clip1
+                        : s.architecture === 'flux'
+                          ? clips.filter((v) => /clip_l/i.test(v))
+                          : clips
+                    }
+                    onChange={(clip1) => setSettings((prev) => ({ ...prev, clip1 }))}
+                  />
+                </Field>
+              )}
+              {(s.architecture === 'flux' || Boolean(automatic?.assets.clip2.length)) && (
+                <Field label={automatic ? '보조 텍스트 인코더' : 'T5 텍스트 인코더'}>
+                  <Picker
+                    label={automatic ? '보조 텍스트 인코더' : 'T5'}
                     value={s.clip2}
-                    items={clips.filter((v) => /t5/i.test(v))}
+                    items={automatic ? automatic.assets.clip2 : clips.filter((v) => /t5/i.test(v))}
                     onChange={(clip2) => setSettings((prev) => ({ ...prev, clip2 }))}
                   />
                 </Field>
               )}
-              <Field label={ltx2 ? '영상 VAE' : 'VAE'}>
-                <Picker
-                  label={ltx2 ? '영상 VAE' : 'VAE'}
-                  value={s.vae}
-                  items={vaes}
-                  onChange={(vae) => setSettings((prev) => ({ ...prev, vae }))}
-                />
-              </Field>
-              {ltx2 && (
+              {(!automatic || automatic.assets.vae.length > 0) && (
+                <Field label={video ? '영상 VAE' : 'VAE'}>
+                  <Picker
+                    label={video ? '영상 VAE' : 'VAE'}
+                    value={s.vae}
+                    items={vaes}
+                    onChange={(vae) => setSettings((prev) => ({ ...prev, vae }))}
+                  />
+                </Field>
+              )}
+              {video && (!automatic || automatic.assets.audioVae.length > 0) && (
                 <Field label="오디오 VAE">
                   <Picker
                     label="오디오 VAE"
@@ -198,109 +233,39 @@ export default function ModelPanel() {
               )}
             </div>
           </details>
+          {!automatic && children}
+          <p role="status" aria-live="polite" className="text-2xs text-muted">
+            {automaticProfiles.scanning
+              ? '새 모델의 공식 프로필을 자동으로 연결하고 있어요'
+              : automaticProfiles.error
+                ? `자동 연결 확인: ${automaticProfiles.error}`
+                : automaticProfiles.profiles.length
+                  ? `자동 등록된 프로필 ${automaticProfiles.profiles.length}개`
+                  : ''}
+          </p>
+          {unrecognized.length > 0 && (
+            <details className="rounded-lg bg-paper p-3">
+              <summary className="cursor-pointer text-xs font-semibold">
+                연결할 새 모델 {unrecognized.length}개
+              </summary>
+              <p className="mt-2 text-2xs leading-relaxed text-muted">
+                공식 템플릿과 설치 파일을 확인해 자동으로 연결해요
+              </p>
+              <ul className="mt-2 flex max-h-32 flex-col gap-1 overflow-y-auto text-xs">
+                {unrecognized.map((name) => (
+                  <li key={name} className="break-all">
+                    {name}
+                    <p className="mt-0.5 text-2xs text-muted">
+                      {automaticProfiles.pending.find((p) => p.name.replaceAll('\\', '/') === name)
+                        ?.reason || '공식 프로필 확인 대기'}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
         </div>
       </Section>
-      <Classification open={classify} onClose={() => setClassify(false)} />
     </>
-  );
-}
-function Classification({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { info, familyAssignments, setFamilyAssignments, notify } = useStudioSelector((s) => ({
-    info: s.info,
-    familyAssignments: s.familyAssignments,
-    setFamilyAssignments: s.setFamilyAssignments,
-    notify: s.notify,
-  }));
-  const [kind, setKind] = useState('model'),
-    [search, setSearch] = useState('');
-  const names =
-    kind === 'model'
-      ? [...new Set(catalog(info).map((e) => e.name))]
-      : kind === 'lora'
-        ? options(info, 'LoraLoader', 'lora_name')
-        : kind === 'vae'
-          ? options(info, 'VAELoader', 'vae_name')
-          : [
-              ...new Set(
-                ['CLIPLoader', 'CLIPLoaderGGUF', 'DualCLIPLoader', 'DualCLIPLoaderGGUF'].flatMap(
-                  (n) =>
-                    n.startsWith('Dual')
-                      ? [...options(info, n, 'clip_name1'), ...options(info, n, 'clip_name2')]
-                      : options(info, n, 'clip_name'),
-                ),
-              ),
-            ];
-  const filtered = names.filter((n) => n.toLowerCase().includes(search.toLowerCase()));
-  return (
-    <Modal
-      title="계열 분류"
-      open={open}
-      onClose={onClose}
-      footer={
-        <button className="btn-primary" onClick={onClose}>
-          완료
-        </button>
-      }
-    >
-      <div className="flex flex-col gap-3">
-        <p className="text-xs leading-relaxed text-muted">
-          파일명으로 알기 어려운 모델과 LoRA는 직접 계열을 지정하세요
-          <br />
-          분류는 이 기기에 저장되며 실제 모델의 호환성을 확인한 뒤 선택해 주세요
-        </p>
-        <SelectControl
-          aria-label="분류 대상"
-          value={kind}
-          onChange={(e) => {
-            setKind(e.target.value);
-            setSearch('');
-          }}
-        >
-          <option value="model">모델</option>
-          <option value="lora">LoRA</option>
-          <option value="clip">텍스트 인코더</option>
-          <option value="vae">VAE</option>
-        </SelectControl>
-        <input
-          className="field"
-          aria-label="분류 파일 검색"
-          placeholder="파일명 검색"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-        <div className="flex max-h-[45dvh] flex-col gap-2 overflow-y-auto">
-          {filtered.map((name) => (
-            <label key={name} className="flex flex-col gap-1.5 rounded-lg bg-paper p-2.5">
-              <span className="text-xs [overflow-wrap:anywhere]">{name}</span>
-              <SelectControl
-                aria-label={`${name} 계열`}
-                value={assetFamily(kind, name, familyAssignments) || ''}
-                onChange={(e) => {
-                  setFamilyAssignments((prev) => ({
-                    ...prev,
-                    [`${kind}:${name}`]: e.target.value as ModelFamily,
-                  }));
-                  notify('계열 분류를 저장했어요');
-                }}
-              >
-                <option value="" disabled>
-                  미분류
-                </option>
-                {families.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.label}
-                  </option>
-                ))}
-              </SelectControl>
-            </label>
-          ))}
-        </div>
-        {!filtered.length && (
-          <p className="p-4 text-center text-xs text-muted">
-            {names.length ? '검색어를 바꿔서 다시 찾아보세요' : '등록된 파일이 없어요'}
-          </p>
-        )}
-      </div>
-    </Modal>
   );
 }
