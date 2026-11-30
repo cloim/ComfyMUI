@@ -96,6 +96,8 @@ export function inferFamilyFromModelItem(
   if (fromPath) return fromPath;
 
   const bm = (item.base_model || '').toLowerCase();
+  const registered = inferFamily(bm);
+  if (registered) return registered;
   const ltx = ltxBaseFamily(bm);
   if (ltx) return ltx;
   if (bm.includes('krea')) return 'krea2';
@@ -317,12 +319,22 @@ export async function fetchModelList(
   return request<ModelListResponse>(base, `/api/lm/checkpoints/list?${qs.toString()}`);
 }
 
-export async function fetchModelFolders(base: string): Promise<string[]> {
+// `includeEmpty: false` lists only folders that hold model files.
+export async function fetchModelFolders(base: string, includeEmpty = true): Promise<string[]> {
   const res = await request<{ folders?: string[] }>(
     base,
-    '/api/lm/checkpoints/folders?include_empty=true',
+    `/api/lm/checkpoints/folders?include_empty=${includeEmpty}`,
   );
   return Array.isArray(res.folders) ? res.folders.filter((f) => Boolean(f)) : [];
+}
+
+export async function fetchAllModels(base: string): Promise<ModelManagerItem[]> {
+  const all: ModelManagerItem[] = [];
+  for (let page = 1; ; page++) {
+    const res = await fetchModelList(base, { page, pageSize: 200, sortBy: 'name' });
+    all.push(...(res.items || []));
+    if (!res.items?.length || page >= (res.total_pages || 1)) return all;
+  }
 }
 
 export async function fetchModelRoots(base: string): Promise<string[]> {

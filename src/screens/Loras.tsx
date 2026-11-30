@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { useStudioSelector } from '../studio';
 import { options } from '../domain';
-import { assetFamily, familyFolder, withFamilyFolders, type ModelFamily } from '../models';
+import { assetFamily, withFamilyFolders, type ModelFamily } from '../models';
 import {
   addLoraTags,
   appendTriggerWords,
@@ -28,6 +28,7 @@ import {
   fetchCivitaiModelVersions,
   fetchCivitaiVersionById,
   fetchLoraCivitaiMetadata,
+  fetchAllLoras,
   fetchLoraFolders,
   fetchLoraList,
   fetchLoraRoots,
@@ -57,6 +58,8 @@ import { DetailExamples } from '../components/ExampleGallery';
 import { HeaderActionButton, HeaderActions } from '../components/HeaderActions';
 import { DownloadLocation, orderDownloadRoots } from '../components/DownloadLocation';
 import { DownloadTray } from '../components/DownloadTray';
+import { BaseModelPrompt, OrganizeDialog } from '../components/BaseModelFolders';
+import { baseModelFolder, identifierFolders, versionFileName } from '../base-model-folders';
 
 // `tabs` is placed at the start of the filter toolbar (the 모델 menu's library tabs).
 export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
@@ -112,6 +115,8 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
   // Facets & Tag management states
   const [folders, setFolders] = useState<string[]>(() => withFamilyFolders([]));
   const [roots, setRoots] = useState<string[]>([]);
+  // Identifier folders that actually hold files, for the folder filter.
+  const [filterFolders, setFilterFolders] = useState<string[]>([]);
   const [topTags, setTopTags] = useState<{ tag: string; count: number }[]>([
     { tag: 'concept', count: 25 },
     { tag: 'portrait', count: 15 },
@@ -157,8 +162,13 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
   const [lookupAir, setLookupAir] = useState<CivitaiAir | null>(null);
   const [selectedVersionId, setSelectedVersionId] = useState<number>(0);
   const [targetRoot, setTargetRoot] = useState('');
-  const [targetFolder, setTargetFolder] = useState('auto');
-  const [customSubfolder, setCustomSubfolder] = useState('');
+  // A download whose base model is unknown waits for the user to pick the identifier folder.
+  const [pendingDownload, setPendingDownload] = useState<{
+    modelId?: number;
+    modelVersionId: number;
+    name: string;
+  } | null>(null);
+  const [organizeOpen, setOrganizeOpen] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   const comfyLoraNames = useMemo(() => {
@@ -177,12 +187,14 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
 
   async function loadFacets() {
     try {
-      const [fList, rList, tList] = await Promise.all([
+      const [fList, usedList, rList, tList] = await Promise.all([
         fetchLoraFolders(connection.base).catch(() => []),
+        fetchLoraFolders(connection.base, false).catch(() => null),
         fetchLoraRoots(connection.base).catch(() => []),
         fetchLoraTopTags(connection.base, 150).catch(() => []),
       ]);
       setFolders(withFamilyFolders(fList));
+      if (usedList) setFilterFolders(identifierFolders(usedList));
       if (rList.length) {
         const ordered = orderDownloadRoots(rList);
         setRoots(ordered);
@@ -663,25 +675,13 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
   }
 
   function autoFolderFor(version?: Pick<CivitaiVersion, 'baseModel' | 'files'>, fileId?: number) {
-    const files = version?.files || [];
-    const file =
-      files.find((f) => f.id === fileId)?.name ||
-      files.find((f) => f.primary)?.name ||
-      files[0]?.name ||
-      '';
-    const family = inferFamilyFromLoraItem({
-      base_model: version?.baseModel || '',
-      folder: '',
-      file_name: file,
-      file_path: file,
-    });
-    return family ? familyFolder(family, folders) : null;
+    return baseModelFolder(version?.baseModel, versionFileName(version, fileId), folders);
   }
 
   async function handleStartDownload(opts?: {
     modelId?: number;
     modelVersionId: number;
-    folderOverride?: string;
+    identifier?: string;
   }) {
     const versionId = opts?.modelVersionId || selectedVersionId;
     const selectedVer = lookupVersions.find((v) => v.id === versionId);
@@ -699,20 +699,15 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
     const airFileId =
       lookupAir?.fileId && lookupAir.modelVersionId === versionId ? lookupAir.fileId : undefined;
     const version = selectedVer || remoteVersions.find((v) => v.id === versionId);
-    // Automatic sorting saves in the family folder; unknown families use the server's paths.
-    const autoFolder = autoFolderFor(version, airFileId);
-    const chosenFolder =
-      opts?.folderOverride !== undefined
-        ? opts.folderOverride
-        : targetFolder === 'auto'
-          ? autoFolder || ''
-          : targetFolder === 'custom'
-            ? customSubfolder.trim()
-            : targetFolder;
-    const useDefault = opts?.folderOverride === undefined && targetFolder === 'auto' && !autoFolder;
     const name =
       [version?.model?.name || activeLora?.model_name, version?.name].filter(Boolean).join(' ') ||
       `CivitAI #${versionId}`;
+    // Files are saved as `{root}/{base model identifier}/{file}`; an unknown base model asks first.
+    const identifier = opts?.identifier || autoFolderFor(version, airFileId);
+    if (!identifier) {
+      setPendingDownload({ ...(modelId ? { modelId } : {}), modelVersionId: versionId, name });
+      return;
+    }
 
     startDownload(
       {
@@ -727,8 +722,8 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
         ...(modelId ? { model_id: modelId } : {}),
         model_version_id: versionId,
         model_root: targetRoot || roots[0] || undefined,
-        relative_path: chosenFolder,
-        use_default_paths: useDefault,
+        relative_path: identifier,
+        use_default_paths: false,
         use_save_dir_as_root: true,
         ...(airFileId ? { file_params: { id: airFileId } } : {}),
       },
@@ -762,6 +757,11 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
           label="로컬 스캔"
           busy={scanning}
           onClick={handleScanLoras}
+        />
+        <HeaderActionButton
+          icon={FolderInput}
+          label="베이스 모델별 정리"
+          onClick={() => setOrganizeOpen(true)}
         />
       </HeaderActions>
       {/* Top Toolbar */}
@@ -803,7 +803,7 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
               onChange={(e) => setFolder(e.target.value)}
             >
               <option value="all">전체 폴더</option>
-              {folders.map((f) => (
+              {filterFolders.map((f) => (
                 <option key={f} value={f}>
                   {f}
                 </option>
@@ -1379,7 +1379,6 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
                             handleStartDownload({
                               modelId: ver.modelId || activeLora.civitai?.modelId,
                               modelVersionId: ver.id,
-                              folderOverride: activeLora.folder,
                             })
                           }
                           className="btn-primary"
@@ -1574,52 +1573,19 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
 
                 <DownloadLocation roots={roots} value={targetRoot} onChange={setTargetRoot} />
 
-                <label className="flex flex-col gap-1.5 text-xs font-semibold">
-                  저장 폴더
-                  <SelectControl
-                    aria-label="저장 폴더 선택"
-                    value={targetFolder}
-                    onChange={(e) => setTargetFolder(e.target.value)}
-                  >
-                    <option value="auto">계열 폴더 자동 분류 (권장)</option>
-                    <option value="">루트 폴더 직접 저장</option>
-                    {folders.map((f) => (
-                      <option key={f} value={f}>
-                        {f}
-                      </option>
-                    ))}
-                    <option value="custom">새 하위 폴더 직접 입력</option>
-                  </SelectControl>
-                  {targetFolder === 'auto' && (
-                    <span className="text-2xs font-normal text-muted">
-                      {(() => {
-                        const folder = autoFolderFor(
-                          selectedLookupVersion,
-                          lookupAir?.modelVersionId === selectedLookupVersion.id
-                            ? lookupAir.fileId
-                            : undefined,
-                        );
-                        return folder
-                          ? `${folder} 폴더에 저장해요`
-                          : '계열을 알 수 없어 LoRA Manager 기본 경로에 저장해요';
-                      })()}
-                    </span>
-                  )}
-                </label>
-
-                {targetFolder === 'custom' ? (
-                  <label className="flex flex-col gap-1.5 text-xs font-semibold">
-                    새 하위 폴더 경로
-                    <input
-                      type="text"
-                      aria-label="새 하위 폴더 경로"
-                      value={customSubfolder}
-                      onChange={(e) => setCustomSubfolder(e.target.value)}
-                      placeholder="예: Flux1.D/character"
-                      className="field"
-                    />
-                  </label>
-                ) : null}
+                <p className="text-2xs leading-relaxed text-muted">
+                  {(() => {
+                    const folder = autoFolderFor(
+                      selectedLookupVersion,
+                      lookupAir?.modelVersionId === selectedLookupVersion.id
+                        ? lookupAir.fileId
+                        : undefined,
+                    );
+                    return folder
+                      ? `베이스 모델에 따라 ${folder} 폴더에 저장해요`
+                      : '베이스 모델을 알 수 없어 다운로드할 때 저장 폴더를 확인해요';
+                  })()}
+                </p>
               </div>
             </div>
           ) : (
@@ -1630,6 +1596,40 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
           )}
         </div>
       </Modal>
+
+      <BaseModelPrompt
+        open={Boolean(pendingDownload)}
+        name={pendingDownload?.name || ''}
+        root={targetRoot || roots[0] || ''}
+        folders={folders}
+        onCancel={() => setPendingDownload(null)}
+        onConfirm={(identifier) => {
+          const pending = pendingDownload;
+          setPendingDownload(null);
+          if (pending) void handleStartDownload({ ...pending, identifier });
+        }}
+      />
+
+      <OrganizeDialog
+        open={organizeOpen}
+        kindLabel="LoRA"
+        roots={roots}
+        folders={folders}
+        loadItems={() => fetchAllLoras(connection.base)}
+        move={(filePath, target) => moveLoraFile(connection.base, filePath, target)}
+        onClose={() => setOrganizeOpen(false)}
+        onDone={(moved, failed) => {
+          setOrganizeOpen(false);
+          refreshModels();
+          void loadFacets();
+          void loadLoras(1, false);
+          notify(
+            failed
+              ? `${moved}개를 옮기고 ${failed}개는 옮기지 못했어요`
+              : `${moved}개를 베이스 모델 폴더로 옮겼어요`,
+          );
+        }}
+      />
     </div>
   );
 }

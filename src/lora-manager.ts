@@ -224,6 +224,8 @@ export function inferFamilyFromLoraItem(
   item: Pick<LoraItem, 'base_model' | 'folder' | 'file_name' | 'file_path'>,
 ): ModelFamily | null {
   const bm = (item.base_model || '').toLowerCase();
+  const registered = inferFamily(bm);
+  if (registered) return registered;
   const ltx = ltxBaseFamily(bm);
   if (ltx) return ltx;
   if (bm.includes('krea')) return 'krea2';
@@ -545,12 +547,22 @@ export async function fetchLoraList(
   return request<LoraListResponse>(base, `/api/lm/loras/list?${qs.toString()}`);
 }
 
-export async function fetchLoraFolders(base: string): Promise<string[]> {
+// `includeEmpty: false` lists only folders that hold LoRA files.
+export async function fetchLoraFolders(base: string, includeEmpty = true): Promise<string[]> {
   const res = await request<{ folders?: string[] }>(
     base,
-    '/api/lm/loras/folders?include_empty=true',
+    `/api/lm/loras/folders?include_empty=${includeEmpty}`,
   );
   return Array.isArray(res.folders) ? res.folders : [];
+}
+
+export async function fetchAllLoras(base: string): Promise<LoraListResponse['items']> {
+  const all: LoraListResponse['items'] = [];
+  for (let page = 1; ; page++) {
+    const res = await fetchLoraList(base, { page, pageSize: 200, sortBy: 'name' });
+    all.push(...(res.items || []));
+    if (!res.items?.length || page >= (res.total_pages || 1)) return all;
+  }
 }
 
 export async function fetchLoraRoots(base: string): Promise<string[]> {
