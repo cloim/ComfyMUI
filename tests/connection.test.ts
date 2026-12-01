@@ -1,10 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startConnection } from '../src/connection';
 import { checkConnection, fetchInfo, request } from '../src/api';
-import { idbGet, idbSet } from '../src/storage';
 import { gzipSync } from 'node:zlib';
 
-vi.mock('../src/storage', () => ({ idbGet: vi.fn(), idbSet: vi.fn() }));
 const oldInfo = { Old: { input: { required: {} } } };
 const newInfo = { New: { input: { required: {} } } };
 function deferred<T>() {
@@ -20,18 +18,29 @@ const queue = () => Response.json({ queue_running: [], queue_pending: [] });
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(idbGet).mockResolvedValue(undefined);
-  vi.mocked(idbSet).mockResolvedValue();
 });
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
+async function warmSchema() {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((url: string) =>
+      Promise.resolve(url.endsWith('/queue') ? queue() : Response.json(oldInfo)),
+    ),
+  );
+  const ready = vi.fn();
+  const stop = startConnection('/comfy', { ready, error: vi.fn() });
+  await vi.waitFor(() => expect(ready).toHaveBeenCalledWith(oldInfo));
+  stop();
+}
+
 describe('connection readiness', () => {
-  it('becomes usable with a live health response while slow schema refresh is still pending', async () => {
+  it('uses this page memory while a slow schema refresh is pending', async () => {
+    await warmSchema();
     const schema = deferred<Response>();
-    vi.mocked(idbGet).mockResolvedValue(oldInfo);
     vi.stubGlobal(
       'fetch',
       vi.fn((url: string) => (url.endsWith('/queue') ? Promise.resolve(queue()) : schema.promise)),
@@ -39,16 +48,15 @@ describe('connection readiness', () => {
     const ready = vi.fn(),
       error = vi.fn();
     const stop = startConnection('/comfy', { ready, error });
-    await vi.waitFor(() => expect(ready).toHaveBeenCalledWith(oldInfo), { timeout: 500 });
+    await vi.waitFor(() => expect(ready).toHaveBeenCalledWith(oldInfo));
     schema.resolve(Response.json(newInfo));
     await vi.waitFor(() => expect(ready).toHaveBeenLastCalledWith(newInfo));
     expect(error).not.toHaveBeenCalled();
     stop();
   });
-
-  it('waits for a real health response even when schema and cache are ready', async () => {
+  it('requires a live health response and keeps fresh information ahead of the cache', async () => {
+    await warmSchema();
     const health = deferred<Response>();
-    vi.mocked(idbGet).mockResolvedValue(oldInfo);
     vi.stubGlobal(
       'fetch',
       vi.fn((url: string) =>
@@ -58,33 +66,36 @@ describe('connection readiness', () => {
     const ready = vi.fn(),
       error = vi.fn();
     const stop = startConnection('/comfy', { ready, error });
-    await vi.waitFor(() => expect(idbSet).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(ready).not.toHaveBeenCalled();
-    health.reject(new Error('offline'));
+    health.resolve(queue());
+    await vi.waitFor(() => expect(ready).toHaveBeenCalledWith(newInfo));
+    expect(
+      ready.mock.calls.every(
+        ([value]) => value === newInfo || JSON.stringify(value) === JSON.stringify(newInfo),
+      ),
+    ).toBe(true);
+    expect(error).not.toHaveBeenCalled();
+    stop();
+  });
+  it('reports an unreachable backend even with a warm schema', async () => {
+    await warmSchema();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) =>
+        url.endsWith('/queue')
+          ? Promise.reject(new Error('offline'))
+          : Promise.resolve(Response.json(newInfo)),
+      ),
+    );
+    const ready = vi.fn(),
+      error = vi.fn();
+    const stop = startConnection('/comfy', { ready, error });
     await vi.waitFor(() => expect(error).toHaveBeenCalled());
     expect(ready).not.toHaveBeenCalled();
     stop();
   });
-
-  it('does not replace fresh information with a late IndexedDB snapshot', async () => {
-    const cache = deferred<typeof oldInfo>();
-    vi.mocked(idbGet).mockReturnValue(cache.promise);
-    vi.stubGlobal(
-      'fetch',
-      vi.fn((url: string) =>
-        Promise.resolve(url.endsWith('/queue') ? queue() : Response.json(newInfo)),
-      ),
-    );
-    const ready = vi.fn();
-    const stop = startConnection('/comfy', { ready, error: vi.fn() });
-    await vi.waitFor(() => expect(ready).toHaveBeenCalledWith(newInfo));
-    cache.resolve(oldInfo);
-    await cache.promise;
-    expect(ready).toHaveBeenCalledTimes(1);
-    stop();
-  });
-
-  it('cancels obsolete connections and ignores their late results', async () => {
+  it('ignores late results from a cancelled connection', async () => {
     const response = deferred<Response>();
     const fetcher = vi.fn(() => response.promise);
     vi.stubGlobal('fetch', fetcher);
@@ -92,15 +103,13 @@ describe('connection readiness', () => {
       error = vi.fn();
     const stop = startConnection('/comfy', { ready, error });
     stop();
-    expect(fetcher.mock.calls).toHaveLength(2);
+    expect(fetcher).toHaveBeenCalledTimes(2);
     response.resolve(Response.json(newInfo));
-    await response.promise;
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(ready).not.toHaveBeenCalled();
     expect(error).not.toHaveBeenCalled();
   });
-
-  it('supports a cold connection without a cached schema', async () => {
+  it('connects after a full reload without browser schema persistence', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn((url: string) =>
@@ -108,24 +117,62 @@ describe('connection readiness', () => {
       ),
     );
     const ready = vi.fn();
-    const stop = startConnection('/comfy', { ready, error: vi.fn() });
+    const stop = startConnection('/cold', { ready, error: vi.fn() });
     await vi.waitFor(() => expect(ready).toHaveBeenCalledWith(newInfo));
     stop();
   });
 });
 
 describe('connection requests', () => {
+  it('accepts a reachable mobile connection that takes more than one second', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        (_url, init) =>
+          new Promise<Response>((resolve, reject) => {
+            const timer = setTimeout(() => resolve(queue()), 1200);
+            init.signal.addEventListener(
+              'abort',
+              () => {
+                clearTimeout(timer);
+                reject(init.signal.reason);
+              },
+              { once: true },
+            );
+          }),
+      ),
+    );
+    await expect(checkConnection('/comfy')).resolves.toBeUndefined();
+  });
+
+  it('recovers from one transient health request failure', async () => {
+    const fetcher = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('temporary network loss'))
+      .mockResolvedValue(queue());
+    vi.stubGlobal('fetch', fetcher);
+    await expect(checkConnection('/comfy')).resolves.toBeUndefined();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports permission errors without retrying them', async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValue(Response.json({ error: 'Forbidden' }, { status: 403 }));
+    vi.stubGlobal('fetch', fetcher);
+    await expect(checkConnection('/comfy')).rejects.toThrow('403');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it('decodes the packed schema without depending on HTTP content encoding', async () => {
     vi.stubGlobal(
       'fetch',
-      vi
-        .fn()
-        .mockImplementation(
-          async () =>
-            new Response(gzipSync(JSON.stringify(newInfo)), {
-              headers: { 'Content-Type': 'application/gzip' },
-            }),
-        ),
+      vi.fn().mockImplementation(
+        async () =>
+          new Response(gzipSync(JSON.stringify(newInfo)), {
+            headers: { 'Content-Type': 'application/gzip' },
+          }),
+      ),
     );
     await expect(fetchInfo('/comfy')).resolves.toEqual(newInfo);
   });

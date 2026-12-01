@@ -1,3 +1,5 @@
+import { loadUiAudit } from './ui-audit';
+import { savedState } from './database';
 import { test, expect, type Page } from '@playwright/test';
 import { deflateSync } from 'node:zlib';
 
@@ -56,7 +58,9 @@ const helperRequest = (page: Page) =>
       r.postDataJSON()?.prompt?.['3']?.class_type === 'TextGenerate',
   );
 
-test('만들고 싶은 내용은 새로고침과 화면 이동 후에도 유지하고 비운 값도 저장한다', async ({ page }) => {
+test('만들고 싶은 내용은 새로고침과 화면 이동 후에도 유지하고 비운 값도 저장한다', async ({
+  page,
+}) => {
   await connect(page);
   const idea = page.getByLabel('만들고 싶은 것');
   const draft = '맑은 항구의 고요한 풍경\n따뜻한 햇살과 잔잔한 파도';
@@ -80,20 +84,7 @@ test('첨부 사진의 크기와 참조 강도를 설정하고 새로고침 후 
   await expect(page.getByLabel('높이', { exact: true })).toHaveValue('832');
   await page.getByLabel('참조 이미지 강도', { exact: true }).fill('0.8');
   await page.getByLabel('참조 이미지 강도', { exact: true }).blur();
-  await expect
-    .poll(() =>
-      page.evaluate(async () => {
-        return new Promise<boolean>((resolve) => {
-          const req = indexedDB.open('comfymui-db');
-          req.onsuccess = () => {
-            const tx = req.result.transaction('keyval');
-            const read = tx.objectStore('keyval').get('cm-create-attachment');
-            read.onsuccess = () => resolve(Boolean(read.result));
-          };
-        });
-      }),
-    )
-    .toBe(true);
+  await expect.poll(() => savedState(page, 'cm-create-attachment').then(Boolean)).toBe(true);
   await page.reload();
   await expect(page.getByAltText('넣은 사진')).toBeVisible();
   await expect(page.getByLabel('너비', { exact: true })).toHaveValue('640');
@@ -110,23 +101,7 @@ test('첨부 사진의 크기와 참조 강도를 설정하고 새로고침 후 
   expect(graph['5'].inputs.denoise).toBeCloseTo(0.2);
   await expect(page.getByTestId('generate')).toBeEnabled();
   await page.getByRole('button', { name: '사진 빼기' }).click();
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () =>
-          new Promise<boolean>((resolve) => {
-            const req = indexedDB.open('comfymui-db');
-            req.onsuccess = () => {
-              const read = req.result
-                .transaction('keyval')
-                .objectStore('keyval')
-                .get('cm-create-attachment');
-              read.onsuccess = () => resolve(Boolean(read.result));
-            };
-          }),
-      ),
-    )
-    .toBe(false);
+  await expect.poll(() => savedState(page, 'cm-create-attachment').then(Boolean)).toBe(false);
   await page.reload();
   await expect(page.getByAltText('넣은 사진')).toHaveCount(0);
 });
@@ -168,8 +143,7 @@ test('만들기 배치와 접힘 상태, 사진 확대를 모바일과 PC에서 
   await page
     .getByLabel('시작할 사진 선택')
     .setInputFiles({ name: 'photo.png', mimeType: 'image/png', buffer: png(600, 800) });
-  const auditPath = 'file:///C:/Users/cloim/.agents/skills/balance/scripts/ui-audit.mjs';
-  const { auditDom } = await import(auditPath);
+  const { auditDom } = await loadUiAudit();
   for (const width of [325, 390, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(

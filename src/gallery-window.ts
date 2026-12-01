@@ -1,3 +1,4 @@
+import { readState } from './storage';
 // Cards contain a 3:4 image, a 76px footer, two borders and a 12px row gap.
 export function galleryRowHeight(width: number, columns: number) {
   const imageWidth = Math.max(1, (width - (columns - 1) * 12) / columns - 2);
@@ -38,7 +39,7 @@ export const GALLERY_VIEW_KEY = 'cm-gallery-view';
 export function readGalleryView(): GalleryView {
   const empty = { search: '', family: 'all', lora: 'all', scrollTop: 0 };
   try {
-    const raw = JSON.parse(sessionStorage.getItem(GALLERY_VIEW_KEY) || 'null');
+    const raw = readState<GalleryView | null>(GALLERY_VIEW_KEY, null);
     if (!raw || typeof raw !== 'object') return empty;
     return {
       search: typeof raw.search === 'string' ? raw.search : '',

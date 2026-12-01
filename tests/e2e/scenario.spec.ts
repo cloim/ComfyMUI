@@ -107,6 +107,11 @@ test('mobile storyboard preserves manual prompts and pins Qwen references', asyn
     .toBe(2);
   await page.reload();
   await expect(page.getByLabel('시나리오 이름')).toHaveValue('비 오는 날');
+  await expect(page.getByRole('tab', { name: /스토리보드/ })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  await page.getByRole('tab', { name: /씬 편집/ }).click();
   await page.getByRole('list', { name: '씬 순서' }).getByRole('button', { name: /카페/ }).click();
   await expect(page.getByText('이전 컷 참조 중')).toBeVisible();
   await expect(page.getByRole('button', { name: '후보 1 대표 컷으로 선택' })).toHaveAttribute(

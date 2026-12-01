@@ -1,3 +1,4 @@
+import { savedState } from './database';
 import { test, expect, type Page, type WebSocketRoute } from '@playwright/test';
 
 test.beforeEach(async ({ request }) => {
@@ -20,9 +21,7 @@ test('memory recovery previews a lower pixel budget before retrying', async ({ p
   await page.getByLabel('그리고 싶은 장면', { exact: true }).fill('execution-error portrait');
   await page.getByTestId('generate').click();
   await expect(page.getByText('mock out of memory', { exact: true })).toBeVisible();
-  const original = await page.evaluate(
-    () => JSON.parse(localStorage.getItem('cm-jobs')!)[0].settings,
-  );
+  const original = await savedState(page, 'cm-jobs').then((value) => value[0].settings);
   await page.getByRole('button', { name: '해상도 낮춰 재시도', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '해상도 낮춰 재시도' });
   await expect(dialog).toContainText('Seed와 프롬프트는 유지');
@@ -57,9 +56,7 @@ test('a lost submission response resumes the existing server job without another
   await page.getByLabel('그리고 싶은 장면', { exact: true }).fill('slow response-loss test');
   await page.getByTestId('generate').click();
   await page.getByRole('button', { name: '서버 작업 확인', exact: true }).click();
-  await expect
-    .poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cm-jobs')!)[0].id))
-    .toBe(serverId);
+  await expect.poll(() => savedState(page, 'cm-jobs').then((value) => value[0].id)).toBe(serverId);
   expect(posts).toBe(1);
   await expect(page.getByRole('button', { name: '서버 작업 확인', exact: true })).toHaveCount(0);
 });
@@ -71,24 +68,23 @@ test('progress bursts coalesce history saves while preserving editable prompt fo
   await page.routeWebSocket('**/comfy/ws**', (route) => {
     socket = route;
   });
-  await page.addInitScript(() => {
-    (window as any).historyWrites = 0;
-    const write = Storage.prototype.setItem;
-    Storage.prototype.setItem = function (key, value) {
-      if (key === 'cm-jobs') (window as any).historyWrites++;
-      return write.call(this, key, value);
-    };
+  let historyWrites = 0;
+  page.on('request', (request) => {
+    if (
+      new URL(request.url()).pathname === '/api/state' &&
+      request.method() === 'POST' &&
+      'cm-jobs' in (request.postDataJSON()?.values || {})
+    )
+      historyWrites++;
   });
   await connect(page);
   await expect.poll(() => Boolean(socket)).toBe(true);
   await page.getByLabel('그리고 싶은 장면', { exact: true }).fill('slow controlled progress');
   await page.getByTestId('generate').click();
-  const job = await page.evaluate(() => JSON.parse(localStorage.getItem('cm-jobs')!)[0]);
+  const job = await savedState(page, 'cm-jobs').then((value) => value[0]);
   socket!.send(JSON.stringify({ type: 'execution_start', data: { prompt_id: job.id } }));
   await expect(page.getByText('모델 준비', { exact: true })).toBeVisible();
-  await page.evaluate(() => {
-    (window as any).historyWrites = 0;
-  });
+  historyWrites = 0;
   const prompt = page.getByLabel('그리고 싶은 장면', { exact: true });
   await prompt.focus();
   for (let value = 1; value <= 50; value++)
@@ -100,10 +96,8 @@ test('progress bursts coalesce history saves while preserving editable prompt fo
   await prompt.press('End');
   await prompt.pressSequentially(' editable');
   await expect(prompt).toHaveValue('slow controlled progress editable');
-  await expect
-    .poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cm-jobs')!)[0].progress))
-    .toBe(50);
-  expect(await page.evaluate(() => (window as any).historyWrites)).toBeLessThanOrEqual(3);
+  await expect.poll(() => savedState(page, 'cm-jobs').then((value) => value[0].progress)).toBe(50);
+  expect(historyWrites).toBeLessThanOrEqual(3);
 });
 
 test('a completed submission with a lost response is recovered from its saved PNG token', async ({
@@ -136,7 +130,7 @@ test('a completed submission with a lost response is recovered from its saved PN
   await page.getByTestId('generate').click();
   await page.getByRole('button', { name: '서버 작업 확인', exact: true }).click();
   await expect(page.getByText('생성 완료', { exact: true })).toBeVisible();
-  const recovered = await page.evaluate(() => JSON.parse(localStorage.getItem('cm-jobs')!)[0]);
+  const recovered = await savedState(page, 'cm-jobs').then((value) => value[0]);
   expect(recovered.images).toHaveLength(1);
   expect(recovered.submissionUncertain).toBe(false);
   expect(posts).toBe(1);

@@ -1,3 +1,4 @@
+import { readState, queueServerWrite, subscribeState } from '../../storage';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 // 모달을 아무리 끌어도 이만큼은 화면 안에 남긴다. 이 여백이 없으면 모달을 화면 밖으로
@@ -26,7 +27,7 @@ export const RESIZE_HANDLES = [
  * @param isOpen     열림 여부. 열릴 때 저장값을 복원하고 clamp한다.
  * @param draggable  헤더 드래그 허용 여부
  * @param resizable  리사이즈 허용 여부
- * @param storageKey 세션 저장 키. 없으면 저장하지 않는다.
+ * @param storageKey DB에 보관할 모달 키. 없으면 현재 화면에서만 사용한다.
  * @param minWidth   최소 폭
  * @param minHeight  최소 높이
  */
@@ -65,12 +66,16 @@ export function useModalGeometry({
     if (!isOpen) {
       return;
     }
-    const restored = storageKey ? readGeometry(storageKey) : null;
-    if (!restored) {
-      setGeometry({ x: 0, y: 0, width: null, height: null });
-      return;
-    }
-    setGeometry(clampToViewport(restored, panelRef.current, { minWidth, minHeight }));
+    const restore = () => {
+      const restored = storageKey ? readGeometry(storageKey) : null;
+      if (!restored) {
+        setGeometry({ x: 0, y: 0, width: null, height: null });
+        return;
+      }
+      setGeometry(clampToViewport(restored, panelRef.current, { minWidth, minHeight }));
+    };
+    restore();
+    return subscribeState('cm-modal-geometry', restore);
   }, [isOpen, storageKey, panelRef, minWidth, minHeight]);
 
   // 창 크기가 바뀌면 모달이 화면 밖에 남을 수 있으므로 다시 끌어들인다.
@@ -318,25 +323,12 @@ function clampToViewport(geometry, panelElement, { minWidth, minHeight }) {
   };
 }
 
-// 위치 기억은 sessionStorage를 쓴다. 탭을 닫으면 초기화되어 "예전에 옮겨둔 자리에 모달이
-// 이상하게 떠 있다"는 혼란이 남지 않는다. 영구 보존이 필요하면 localStorage로 바꾼다.
+// Geometry is shared through SQLite and clamped separately for each viewport.
 function readGeometry(storageKey) {
-  try {
-    const raw = window.sessionStorage.getItem(`modal-geometry:${storageKey}`);
-    if (!raw) {
-      return null;
-    }
-    const parsed = JSON.parse(raw);
-    return Number.isFinite(parsed?.x) && Number.isFinite(parsed?.y) ? parsed : null;
-  } catch {
-    return null;
-  }
+  const parsed = readState('cm-modal-geometry', {})[storageKey];
+  return Number.isFinite(parsed?.x) && Number.isFinite(parsed?.y) ? parsed : null;
 }
-
 function writeGeometry(storageKey, geometry) {
-  try {
-    window.sessionStorage.setItem(`modal-geometry:${storageKey}`, JSON.stringify(geometry));
-  } catch {
-    // 저장 실패는 기능에 영향을 주지 않으므로 조용히 넘어간다.
-  }
+  const previous = readState('cm-modal-geometry', {});
+  queueServerWrite('cm-modal-geometry', { ...previous, [storageKey]: geometry }, previous);
 }

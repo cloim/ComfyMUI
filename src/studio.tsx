@@ -13,13 +13,11 @@ import {
   defaults,
   DEFAULT_PROMPTS,
   DEFAULT_PROMPT_ASSEMBLE,
-  readStored,
   newId,
   randomSeed,
   buildWorkflow,
   validateAgainstServer,
   options,
-  isLegacyDefaultPrompt,
   migrateGenerationSettings,
   baseSettings,
   reusableSettings,
@@ -31,7 +29,6 @@ import {
   type Generation,
   type ImageRef,
   type Job,
-  type QueueItem,
   reorderQueue,
   trimJobsPreservingFavorites,
   type ObjectInfo,
@@ -68,8 +65,6 @@ import {
   selectedEntry,
   selectModel,
   validateSelection,
-  families,
-  isArtifactProneSampler,
   isVideoFamily,
   type FamilyAssignments,
 } from './models';
@@ -83,12 +78,7 @@ import {
   type Scenario,
 } from './scenario';
 import { backgroundKeepAlive } from './keep-alive';
-import {
-  deferredWriter,
-  defaultPower,
-  previewInterval,
-  type PowerPreferences,
-} from './performance';
+import { defaultPower, previewInterval, type PowerPreferences } from './performance';
 import {
   fetchGallery,
   galleryJob,
@@ -98,233 +88,53 @@ import {
   batchImageId,
   type GalleryIndex,
 } from './gallery';
-import {
-  idbGet,
-  idbSet,
-  migrateLocalStorageToIDB,
-  fetchServerState,
-  flushServerWrites,
-  queueServerWrite,
-  unsentKeys,
-} from './storage';
-
-// Shared keys are stored in the app server's database and mirrored in localStorage.
-type SharedHandler = {
-  applyServer: (value: unknown) => void;
-  localValue: () => { value: unknown; changed: boolean };
-};
-const sharedRegistry = new Map<string, SharedHandler>();
-
-function usePersisted<T>(
-  key: string,
-  initial: T,
-  options?: {
-    migrate?: (v: T) => T;
-    // Large device-only data (history, queue) also goes to IndexedDB.
-    useIDB?: boolean;
-    // Shared across devices through the server database.
-    shared?: boolean;
-    debounceMs?: number;
-  },
-) {
-  const initialRef = useRef(initial);
-  const [value, setRawValue] = useState<T>(() => {
-    const raw = readStored(key, initial);
-    const migrated = options?.migrate ? options.migrate(raw) : raw;
-    try {
-      if (localStorage.getItem(key) === null) {
-        localStorage.setItem(key, JSON.stringify(migrated));
-      }
-    } catch {
-      /* ignore */
-    }
-    return migrated;
-  });
-  const [failed, setFailed] = useState(false);
-  const edited = useRef(false);
-  const writer = useRef<ReturnType<typeof deferredWriter<T>> | null>(null);
-  if (!writer.current)
-    writer.current = deferredWriter((next: T) => {
-      // Blob URLs belong to this page and must never be restored after a reload.
-      const saved =
-        key === 'cm-jobs' && Array.isArray(next)
-          ? next.map(({ livePreview: _preview, ...job }) => job)
-          : next;
-      try {
-        localStorage.setItem(key, JSON.stringify(saved));
-        setFailed(false);
-      } catch {
-        setFailed(true);
-      }
-      if (options?.useIDB) {
-        void idbSet(key, saved).catch(() => setFailed(true));
-      }
-    }, options?.debounceMs || 0);
-  const store = (next: T, prev?: T) => {
-    edited.current = true;
-    const statusChanged =
-      key === 'cm-jobs' &&
-      Array.isArray(next) &&
-      Array.isArray(prev) &&
-      (next.length !== prev.length ||
-        next.some((job, i) => job.id !== prev[i]?.id || job.status !== prev[i]?.status));
-    writer.current!.schedule(next, !options?.debounceMs || statusChanged);
-  };
-  useEffect(() => {
-    const flush = () => writer.current?.flush();
-    const onHidden = () => {
-      if (document.visibilityState === 'hidden') flush();
-    };
-    window.addEventListener('pagehide', flush);
-    document.addEventListener('visibilitychange', onHidden);
-    return () => {
-      flush();
-      window.removeEventListener('pagehide', flush);
-      document.removeEventListener('visibilitychange', onHidden);
-    };
-  }, []);
-
-  // Saves on this device only; used for automatic corrections that every device repeats.
-  const setSilentValue = (updater: T | ((prev: T) => T)) => {
-    setRawValue((prev) => {
-      const next = typeof updater === 'function' ? (updater as (p: T) => T)(prev) : updater;
-      if (JSON.stringify(next) === JSON.stringify(prev)) return prev;
-      store(next, prev);
-      return next;
-    });
-  };
-
-  const setValue = (updater: T | ((prev: T) => T)) => {
-    setRawValue((prev) => {
-      const next = typeof updater === 'function' ? (updater as (p: T) => T)(prev) : updater;
-      if (Object.is(next, prev)) return prev;
-      store(next, prev);
-      if (options?.shared) queueServerWrite(key, next);
-      return next;
-    });
-  };
-
-  useEffect(() => {
-    if (!options?.shared) return;
-    sharedRegistry.set(key, {
-      applyServer: (raw: unknown) => {
-        const next = options?.migrate ? options.migrate(raw as T) : (raw as T);
-        setRawValue((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
-        try {
-          localStorage.setItem(key, JSON.stringify(next));
-        } catch {
-          /* ignore */
-        }
-      },
-      localValue: () => {
-        let raw: string | null = null;
-        try {
-          raw = localStorage.getItem(key);
-        } catch {
-          /* ignore */
-        }
-        return {
-          value: readStored(key, initialRef.current),
-          changed: raw !== null && raw !== JSON.stringify(initialRef.current),
-        };
-      },
-    });
-    return () => {
-      sharedRegistry.delete(key);
-    };
-  }, [key, options?.shared]);
-
-  // IndexedDB holds the full copy when localStorage runs out of room.
-  useEffect(() => {
-    if (!options?.useIDB) return;
-    void migrateLocalStorageToIDB().then(async () => {
-      try {
-        const stored = await idbGet<T>(key);
-        if (stored === undefined || edited.current) return;
-        const next = options?.migrate ? options.migrate(stored) : stored;
-        setRawValue((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
-      } catch {
-        /* ignore initial idb read error */
-      }
-    });
-  }, [key]);
-
-  return [value, setValue, failed, setSilentValue] as const;
-}
+import { useDatabaseState } from './db-state';
 
 function useStudioState() {
-  const [defaultPrompts, setDefaultPrompts, defaultPromptError] = usePersisted<DefaultPrompts>(
+  const [defaultPrompts, setDefaultPrompts] = useDatabaseState<DefaultPrompts>(
     'cm-default-prompts',
     DEFAULT_PROMPTS,
-    { shared: true },
   );
   // The text encoder the prompt helpers use; '' picks one automatically.
-  const [textEncoder, setTextEncoder] = usePersisted<string>('cm-text-encoder', '', {
-    shared: true,
-  });
-  const [promptAssemble, setPromptAssemble, assembleError] = usePersisted<PromptAssembleElement[]>(
+  const [textEncoder, setTextEncoder] = useDatabaseState<string>('cm-text-encoder', '');
+  const [promptAssemble, setPromptAssemble] = useDatabaseState<PromptAssembleElement[]>(
     'cm-prompt-assemble',
     DEFAULT_PROMPT_ASSEMBLE,
-    { shared: true },
   );
-  const [selectedAssembleId, setSelectedAssembleId] = usePersisted<string>(
+  const [selectedAssembleId, setSelectedAssembleId] = useDatabaseState<string>(
     'cm-prompt-assemble-selected',
     DEFAULT_PROMPT_ASSEMBLE[0]?.id || '',
-    { shared: true },
   );
-  const [modelOrder, setModelOrder, modelOrderError] = usePersisted<string[]>(
-    'cm-model-order',
-    [],
-    { shared: true },
-  );
-  const [settings, setSettings, saveError, setSilentSettings] = usePersisted<Generation>(
+  const [modelOrder, setModelOrder] = useDatabaseState<string[]>('cm-model-order', []);
+  const [settings, setSettings] = useDatabaseState<Generation>(
     'cm-settings',
     {
       ...defaults,
       positive: defaultPrompts.positive,
       negative: defaultPrompts.negative,
     },
-    { migrate: migrateGenerationSettings, shared: true },
+    { migrate: migrateGenerationSettings },
   );
   // Work that finishes later (the prompt helper) applies its result to the latest settings.
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
-  const [familyAssignments, setFamilyAssignments, familySaveError] =
-    usePersisted<FamilyAssignments>('cm-asset-families', {}, { shared: true });
+  const [familyAssignments, setFamilyAssignments] = useDatabaseState<FamilyAssignments>(
+    'cm-asset-families',
+    {},
+  );
   // Which CivitAI example became each model's card preview, keyed by hash or path.
   // LoRA Manager keeps only the file, so this record is synced across devices.
-  const [exampleDefaults, setExampleDefaults] = usePersisted<Record<string, string>>(
+  const [exampleDefaults, setExampleDefaults] = useDatabaseState<Record<string, string>>(
     'cm-example-defaults',
     {},
-    { shared: true },
   );
-  const [jobs, setJobs, historyError, setSilentJobs] = usePersisted<Job[]>('cm-jobs', [], {
-    useIDB: true,
-    debounceMs: 1000,
-    // Records left by the removed sample mode are dropped; they never reached a server.
-    migrate: (list) =>
-      list
-        .filter((job) => !(job as Job & { preview?: boolean }).preview)
-        .map((job) =>
-          job.status === 'submitting'
-            ? {
-                ...job,
-                status: 'error',
-                submissionUncertain: true,
-                error: '전송 중 화면이 다시 열렸습니다. 서버 큐를 확인한 후 다시 생성해 주세요',
-              }
-            : job,
-        ),
+  const [jobs, setJobs] = useDatabaseState<Job[]>('cm-jobs', [], {
+    migrate: (list) => list.filter((job) => !(job as Job & { preview?: boolean }).preview),
   });
   // Shared so a storyboard started on one device continues on another.
-  const [scenarios, setScenarios, scenarioSaveError] = usePersisted<Scenario[]>(
-    'cm-scenarios',
-    [],
-    {
-      shared: true,
-      migrate: normalizeScenarios,
-    },
-  );
+  const [scenarios, setScenarios] = useDatabaseState<Scenario[]>('cm-scenarios', [], {
+    migrate: normalizeScenarios,
+  });
   const [scenarioAction, setScenarioAction] = useState<string | null>(null);
   const scenarioActionLock = useRef(false);
   async function runScenarioAction(id: string, run: () => Promise<void>) {
@@ -343,15 +153,10 @@ function useStudioState() {
       setScenarios((current) => collectSceneResults(current, jobs));
     }
   }, [jobs, scenarios.length]);
-  const [clientQueue, setClientQueue, queueError] = usePersisted<QueueItem[]>(
-    'cm-client-queue',
-    [],
-    { useIDB: true },
-  );
-  const [connection, setConnection] = usePersisted(
+  const [connection, setConnection] = useDatabaseState(
     'cm-connection',
     { base: '/comfy' },
-    { shared: true, migrate: (c) => ({ base: c.base || '/comfy' }) },
+    { migrate: (c) => ({ base: c.base || '/comfy' }) },
   );
   const connectionRef = useRef(connection);
   connectionRef.current = connection;
@@ -366,7 +171,6 @@ function useStudioState() {
     forceProfileRefresh.current = true;
     reconnect();
   }, [reconnect]);
-  const [remoteHydrated, setRemoteHydrated] = useState(false);
   // The ComfyUI output folder is the history. null means it is not available
   // (a direct ComfyUI address) and local records are shown instead.
   const [gallery, setGallery] = useState<GalleryIndex | null>(null);
@@ -396,14 +200,11 @@ function useStudioState() {
   const pendingHistoryRef = useRef(new Set<string>());
   const [livePreviewUrl, setLivePreviewUrl] = useState('');
   const activePreviewBlobRef = useRef<string | null>(null);
-  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('cm-notifications') === 'true';
-    } catch {
-      return false;
-    }
-  });
-  const [power, setPower] = usePersisted<PowerPreferences>('cm-power', defaultPower);
+  const [notificationsEnabled, setNotificationsEnabled] = useDatabaseState(
+    'cm-notifications',
+    false,
+  );
+  const [power, setPower] = useDatabaseState<PowerPreferences>('cm-power', defaultPower);
   const powerRef = useRef(power);
   powerRef.current = power;
   const lastPreviewAt = useRef(0);
@@ -415,87 +216,14 @@ function useStudioState() {
   const [clientId] = useState(newId);
   const jobRef = useRef(jobs);
   jobRef.current = jobs;
-  const queueRef = useRef(clientQueue);
-  queueRef.current = clientQueue;
   function notify(message: string) {
     setNotice(message);
   }
-  // The server database is the source of truth. On load and whenever the app comes back
-  // into view, its values replace the local copy, except keys this device has not sent yet.
-  useEffect(() => {
-    let active = true;
-    async function pull() {
-      const server = await fetchServerState();
-      if (!active) return;
-      if (server) {
-        const unsent = unsentKeys();
-        for (const [key, handler] of sharedRegistry.entries()) {
-          if (!unsent.has(key) && key in server) {
-            handler.applyServer(server[key]);
-            continue;
-          }
-          const local = handler.localValue();
-          if (unsent.has(key) || local.changed) queueServerWrite(key, local.value);
-        }
-        void flushServerWrites();
-      }
-      setRemoteHydrated(true);
-    }
-    void pull();
-    const onResume = () => {
-      void pull();
-      reconnect();
-    };
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') onResume();
-      else void flushServerWrites(true);
-    };
-    const onPageHide = () => void flushServerWrites(true);
-    const onState = (event: Event) => {
-      const { key, value } = (event as CustomEvent<{ key: string; value: unknown }>).detail;
-      sharedRegistry.get(key)?.applyServer(value);
-    };
-    window.addEventListener('comfymui:state', onState);
-    document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('focus', onResume);
-    window.addEventListener('online', onResume);
-    window.addEventListener('pagehide', onPageHide);
-    return () => {
-      active = false;
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('focus', onResume);
-      window.removeEventListener('online', onResume);
-      window.removeEventListener('pagehide', onPageHide);
-      window.removeEventListener('comfymui:state', onState);
-      backgroundKeepAlive.stop();
-    };
-  }, []);
   useEffect(() => {
     if (!notice) return;
     const t = setTimeout(() => setNotice(''), 5000);
     return () => clearTimeout(t);
   }, [notice]);
-  useEffect(() => {
-    let patched = false;
-    let next = settings;
-    if (isLegacyDefaultPrompt(next.positive)) {
-      next = { ...next, positive: defaults.positive };
-      patched = true;
-    }
-    if (!next.architecture.startsWith('auto:') && isArtifactProneSampler(next.sampler)) {
-      const prof = families.find((f) => f.id === next.architecture);
-      next = {
-        ...next,
-        sampler: 'euler',
-        scheduler: 'simple',
-        steps: prof?.steps ?? (next.architecture === 'krea2' ? 8 : 24),
-      };
-      patched = true;
-    }
-    if (patched) {
-      setSilentSettings(next);
-    }
-  }, []);
   useEffect(() => {
     const on = () => setOnline(navigator.onLine);
     window.addEventListener('online', on);
@@ -508,6 +236,22 @@ function useStudioState() {
   // Returning to the window (including closing a file dialog) checks the server again.
   // A working connection to the same server stays usable meanwhile, so an upload or a
   // generate started right then is not refused as disconnected.
+  useEffect(() => {
+    let lastCheck = 0;
+    const onResume = () => {
+      const now = Date.now();
+      if (document.visibilityState !== 'visible' || !navigator.onLine || now - lastCheck < 1000)
+        return;
+      lastCheck = now;
+      reconnect();
+    };
+    window.addEventListener('focus', onResume);
+    document.addEventListener('visibilitychange', onResume);
+    return () => {
+      window.removeEventListener('focus', onResume);
+      document.removeEventListener('visibilitychange', onResume);
+    };
+  }, [reconnect]);
   const connectedBase = useRef<string | null>(null);
   useEffect(() => {
     if (connectedBase.current !== connection.base) {
@@ -527,8 +271,6 @@ function useStudioState() {
           setConnectionError('');
         },
         error: (error) => {
-          connectedBase.current = null;
-          setInfo(null);
           setConnectionState('error');
           setConnectionError(error.message);
         },
@@ -549,6 +291,7 @@ function useStudioState() {
         forceProfileRefresh.current = false;
         const response = await fetch(`/api/generation-profiles${force ? '?refresh=1' : ''}`, {
           signal: controller.signal,
+          priority: fingerprint ? 'low' : 'auto',
         });
         if (!response.ok) return;
         const status: AutomaticProfileStatus = await response.json();
@@ -560,8 +303,9 @@ function useStudioState() {
             replaceAutomaticProfiles(status.profiles, status.preferences);
           setAutomaticProfiles(status);
           const profileNext = JSON.stringify(status.profiles);
-          if (profileNext !== profileFingerprint) {
-            profileFingerprint = profileNext;
+          const schemaChanged = profileFingerprint !== '' && profileNext !== profileFingerprint;
+          profileFingerprint = profileNext;
+          if (schemaChanged) {
             const fresh = await fetchInfo(connection.base, controller.signal, true);
             if (!stopped) setInfo(fresh);
           } else setInfo((current) => (current ? { ...current } : current));
@@ -588,8 +332,8 @@ function useStudioState() {
     return () => clearInterval(timer);
   }, [online, connectionState, reconnect]);
   useEffect(() => {
-    if (!info || !remoteHydrated) return;
-    setSilentSettings((s) => {
+    if (!info) return;
+    setSettings((s) => {
       if (s.workflow) return s;
       const list = catalog(info, familyAssignments, modelOrder);
       const current = list.find(
@@ -618,22 +362,7 @@ function useStudioState() {
       }
       return JSON.stringify(aligned) === JSON.stringify(s) ? s : aligned;
     });
-  }, [info, familyAssignments, modelOrder, settings.architecture, remoteHydrated]);
-  useEffect(() => {
-    // A reload during HTTP submission cannot safely resubmit the same job.
-    setSilentJobs((all) =>
-      all.map((j) =>
-        j.status === 'submitting'
-          ? {
-              ...j,
-              status: 'error',
-              submissionUncertain: true,
-              error: '전송 중 화면이 다시 열렸습니다. 서버 큐를 확인한 후 다시 생성해 주세요',
-            }
-          : j,
-      ),
-    );
-  }, []);
+  }, [info, familyAssignments, modelOrder, settings.architecture]);
   function updateJob(id: string, patch: Partial<Job>) {
     setJobs((all) => {
       const next = all.map((j) => {
@@ -802,7 +531,9 @@ function useStudioState() {
       polling = true;
       try {
         const queues = new Map<string, Queue>();
-        for (const j of jobRef.current.filter((j) => ['queued', 'running'].includes(j.status))) {
+        for (const j of jobRef.current.filter((j) =>
+          ['submitting', 'queued', 'running'].includes(j.status),
+        )) {
           try {
             const h = await request<Record<string, HistoryItem>>(
               j.base,
@@ -841,7 +572,9 @@ function useStudioState() {
     }
     function schedulePoll() {
       if (stopped) return;
-      const hasPendingJob = jobRef.current.some((j) => ['queued', 'running'].includes(j.status));
+      const hasPendingJob = jobRef.current.some((j) =>
+        ['submitting', 'queued', 'running'].includes(j.status),
+      );
       const delay =
         document.hidden && powerRef.current.saving
           ? 30000
@@ -1556,15 +1289,9 @@ function useStudioState() {
         const perm = await Notification.requestPermission();
         if (perm === 'granted') {
           setNotificationsEnabled(true);
-          try {
-            localStorage.setItem('cm-notifications', 'true');
-          } catch {}
           notify('생성 완료 알림을 켰어요');
         } else {
           setNotificationsEnabled(false);
-          try {
-            localStorage.setItem('cm-notifications', 'false');
-          } catch {}
           notify('브라우저 알림 권한이 허용되지 않았어요');
         }
       } catch {
@@ -1572,9 +1299,6 @@ function useStudioState() {
       }
     } else {
       setNotificationsEnabled(false);
-      try {
-        localStorage.setItem('cm-notifications', 'false');
-      } catch {}
       notify('완료 알림을 껐어요');
     }
   }
@@ -1669,15 +1393,6 @@ function useStudioState() {
     setPower,
     toggleNotifications,
     clearBadge,
-    storageError:
-      saveError ||
-      historyError ||
-      scenarioSaveError ||
-      familySaveError ||
-      queueError ||
-      defaultPromptError ||
-      assembleError ||
-      modelOrderError,
   };
 }
 type Studio = ReturnType<typeof useStudioState>;

@@ -1,3 +1,4 @@
+import { useDatabaseState } from '../db-state';
 import { useState, useEffect, useRef, type ComponentProps, type RefObject } from 'react';
 import {
   SlidersHorizontal,
@@ -46,26 +47,6 @@ import { generationProfile } from '../generation-profiles';
 const POSITIVE_HEIGHT_KEY = 'cm-prompt-height';
 const NEGATIVE_HEIGHT_KEY = 'cm-negative-prompt-height';
 
-function loadTextareaHeight(key: string, min: number, max: number): number | null {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return null;
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed) || parsed < min) return null;
-    return Math.min(Math.round(parsed), max);
-  } catch {
-    return null;
-  }
-}
-
-function saveTextareaHeight(key: string, height: number) {
-  try {
-    localStorage.setItem(key, String(height));
-  } catch {
-    /* ignore storage failures */
-  }
-}
-
 function usePersistedTextareaHeight(
   ref: RefObject<HTMLTextAreaElement | null>,
   key: string,
@@ -73,7 +54,12 @@ function usePersistedTextareaHeight(
   max: number,
   active = true,
 ) {
-  const [height, setHeight] = useState<number | null>(() => loadTextareaHeight(key, min, max));
+  const [height, setHeight] = useDatabaseState<number | null>(key, null, {
+    migrate: (value) =>
+      typeof value === 'number' && Number.isFinite(value) && value >= min
+        ? Math.min(value, max)
+        : null,
+  });
   const lastSaved = useRef<number | null>(height);
 
   useEffect(() => {
@@ -87,7 +73,6 @@ function usePersistedTextareaHeight(
       const clamped = Math.min(Math.max(Math.round(raw), min), max);
       if (clamped !== lastSaved.current) {
         lastSaved.current = clamped;
-        saveTextareaHeight(key, clamped);
         setHeight(clamped);
       }
     });

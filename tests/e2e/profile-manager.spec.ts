@@ -1,7 +1,5 @@
+import { loadUiAudit } from './ui-audit';
 import { test, expect } from '@playwright/test';
-import { homedir } from 'node:os';
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 test.beforeEach(async ({ request }) => {
   expect((await request.post('/api/state/reset')).ok()).toBe(true);
@@ -27,10 +25,7 @@ test('프로필 복제와 편집, 검증, 내보내기, 사용 여부와 삭제�
   await expect(page.getByRole('textbox', { name: '프로필 이름' })).toHaveValue('Flux1.d 복사');
   await page.getByRole('textbox', { name: '프로필 이름' }).fill('참조용 이미지 프로필');
   await page.getByRole('spinbutton', { name: '기본 Steps' }).fill('12');
-  const auditPath = pathToFileURL(
-    resolve(homedir(), '.agents/skills/balance/scripts/ui-audit.mjs'),
-  ).href;
-  const { auditDom } = await import(auditPath);
+  const { auditDom } = await loadUiAudit();
   for (const width of [325, 390, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await page.mouse.move(0, 0);

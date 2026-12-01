@@ -49,7 +49,7 @@ try {
   let job;
   for (let n = 0; n < 180; n++) {
     await page.waitForTimeout(5000);
-    job = await page.evaluate(() => JSON.parse(localStorage.getItem('cm-jobs') || '[]')[0]);
+    job = (await (await page.request.get('/api/state')).json()).entries['cm-jobs']?.value[0];
     console.log(`${Math.round((Date.now() - started) / 1000)}s ${job?.status} ${job?.progress}%`);
     if (['complete', 'error', 'cancelled'].includes(job?.status)) break;
   }

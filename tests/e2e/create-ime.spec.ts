@@ -1,3 +1,4 @@
+import { savedState } from './database';
 import { expect, test, type CDPSession, type Page } from '@playwright/test';
 
 test.beforeEach(async ({ request }) => {
@@ -48,9 +49,7 @@ test('프롬프트 입력란의 조정된 높이가 새로고침 후에도 유�
   await positive.evaluate((el: HTMLTextAreaElement) => {
     el.style.height = '240px';
   });
-  await expect
-    .poll(() => page.evaluate(() => localStorage.getItem('cm-prompt-height')))
-    .toBe('240');
+  await expect.poll(() => savedState(page, 'cm-prompt-height')).toBe(240);
 
   // Open negative prompt and resize it too.
   await page.getByRole('button', { name: '네거티브 프롬프트' }).click();
@@ -59,9 +58,7 @@ test('프롬프트 입력란의 조정된 높이가 새로고침 후에도 유�
   await negative.evaluate((el: HTMLTextAreaElement) => {
     el.style.height = '150px';
   });
-  await expect
-    .poll(() => page.evaluate(() => localStorage.getItem('cm-negative-prompt-height')))
-    .toBe('150');
+  await expect.poll(() => savedState(page, 'cm-negative-prompt-height')).toBe(150);
 
   // Reload and verify both heights are restored.
   await page.reload();

@@ -1,3 +1,5 @@
+import { savedState } from './database';
+import { defaults } from '../../src/domain';
 import { test, expect, type Page } from '@playwright/test';
 // Shared settings live in the app server's SQLite database; each test starts empty.
 test.beforeEach(async ({ request }) => {
@@ -29,9 +31,7 @@ test('mobile layout, advanced values and persistence', async ({ page }) => {
   await page.goto('/presets');
   await expect(page).toHaveURL(/create$/);
   await page.reload();
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cm-settings')!).steps)).toBe(
-    32,
-  );
+  expect(await savedState(page, 'cm-settings').then((value) => value.steps)).toBe(32);
   // Generation is covered by the protocol tests; this one leaves no output files behind.
   await expect(page.getByText('아직 생성한 이미지가 없어요')).toBeVisible();
   await page.setViewportSize({ width: 325, height: 667 });
@@ -58,7 +58,7 @@ test('real protocol submission, LoRA chain, batch outputs, poll fallback and reu
   await expect(page.getByText('생성 완료', { exact: true })).toBeVisible({ timeout: 15000 });
 
   // 업스케일은 원본 출력 이미지를 업스케일 모델로 확대하고 생성 화면 설정은 그대로 둔다
-  const before = await page.evaluate(() => JSON.parse(localStorage.getItem('cm-settings')!));
+  const before = await savedState(page, 'cm-settings');
   await page.getByRole('button', { name: '업스케일', exact: true }).click();
   await page.getByLabel('업스케일 모델', { exact: true }).selectOption('4x-UltraSharp.pth');
   await page.getByRole('radio', { name: '2x', exact: true }).click();
@@ -76,7 +76,7 @@ test('real protocol submission, LoRA chain, batch outputs, poll fallback and reu
   expect(plainBody['7'].inputs.images).toEqual(['53', 0]);
   expect(plainBody['5']).toBeUndefined();
   await expect(page.getByText('생성 완료', { exact: true })).toBeVisible({ timeout: 15000 });
-  const after = await page.evaluate(() => JSON.parse(localStorage.getItem('cm-settings')!));
+  const after = await savedState(page, 'cm-settings');
   expect([after.width, after.height]).toEqual([before.width, before.height]);
 
   // 디테일 보정을 켜면 확대한 이미지를 낮은 강도로 다시 샘플링한다
@@ -94,12 +94,10 @@ test('real protocol submission, LoRA chain, batch outputs, poll fallback and reu
   await expect(page.getByText('생성 완료', { exact: true })).toBeVisible({ timeout: 15000 });
 
   await page.getByRole('link', { name: '설정 재사용', exact: true }).click();
-  expect(
-    await page.evaluate(() => JSON.parse(localStorage.getItem('cm-settings')!).upscale ?? null),
-  ).toBeNull();
-  expect(
-    await page.evaluate(() => JSON.parse(localStorage.getItem('cm-settings')!).loras[0].name),
-  ).toBe('Flux1.D/soft.safetensors');
+  expect(await savedState(page, 'cm-settings').then((value) => value.upscale ?? null)).toBeNull();
+  expect(await savedState(page, 'cm-settings').then((value) => value.loras[0].name)).toBe(
+    'Flux1.D/soft.safetensors',
+  );
   await page
     .getByRole('navigation', { name: '모바일 메뉴' })
     .getByRole('link', { name: '기록', exact: true })
@@ -149,47 +147,46 @@ test('pending jobs resume after reload, execution errors recover and cross-origi
   });
   expect(rejected.status()).toBe(403);
 });
-test('기존 API 워크플로 대신 선택한 모델의 기본 생성 설정을 사용한다', async ({ page }) => {
-  await page.addInitScript(() => {
-    const saved = JSON.parse(localStorage.getItem('cm-settings') || '{}');
-    if (saved.model)
-      localStorage.setItem(
-        'cm-settings',
-        JSON.stringify({ ...saved, workflow: { '1': { class_type: 'SaveImage', inputs: {} } } }),
-      );
+test('기존 API 워크플로 대신 선택한 모델의 기본 생성 설정을 사용한다', async ({
+  page,
+  request,
+}) => {
+  await request.post('/api/state', {
+    data: {
+      values: {
+        'cm-settings': { ...defaults, workflow: { '1': { class_type: 'SaveImage', inputs: {} } } },
+      },
+      revisions: { 'cm-settings': 0 },
+    },
   });
   await connect(page);
   await expect(page.getByRole('button', { name: 'API 워크플로', exact: true })).toHaveCount(0);
   await expect
-    .poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cm-settings')!).workflow))
+    .poll(() => savedState(page, 'cm-settings').then((value) => value.workflow))
     .toBeNull();
   await expect(page.getByLabel('Steps', { exact: true })).toBeVisible();
 });
 
-test('PWA offline shell and saved settings remain available without caching API images', async ({
+test('DB 연결을 기다리는 동안 기본값을 저장하지 않고 복구 후 기존 설정을 불러온다', async ({
   page,
-  context,
+  request,
 }) => {
   await page.goto('/create');
   await page.locator('summary').filter({ hasText: '프롬프트' }).click();
-  await page.locator('summary').filter({ hasText: /^LoRA/ }).click();
-  await page.locator('#positive').fill('오프라인 설정');
-  await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+  await page.locator('#positive').fill('서버의 저장 설정');
+  await savedState(page, 'cm-settings');
+  await page.route('**/api/state', (route) => route.abort('internetdisconnected'));
   await page.reload();
-  await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
-  await context.setOffline(true);
-  await page.goto('/create');
+  await expect(page.getByText('연결이 복구되면 저장된 상태를 다시 불러옵니다.')).toBeVisible();
+  expect(
+    (await (await request.get('/api/state')).json()).entries['cm-settings'].value.positive,
+  ).toBe('서버의 저장 설정');
+  await page.unroute('**/api/state');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await page.locator('summary').filter({ hasText: '프롬프트' }).click();
-  await page.locator('summary').filter({ hasText: /^LoRA/ }).click();
-  await expect(page.locator('#positive')).toHaveValue('오프라인 설정');
-  await expect(page.getByText(/오프라인 \|/)).toBeVisible();
-  const cached = await page.evaluate(async () => {
-    const cache = await caches.open((await caches.keys()).find((k) => k.startsWith('comfymui-'))!);
-    return (await cache.keys()).map((r) => new URL(r.url).pathname);
-  });
-  expect(cached.some((p) => p.startsWith('/comfy'))).toBe(false);
-  await context.setOffline(false);
+  await expect(page.locator('#positive')).toHaveValue('서버의 저장 설정');
 });
+
 test('layouts and inline detail settings fit 325, 390 and 1440px', async ({ page }) => {
   for (const width of [325, 390, 1440]) {
     await page.setViewportSize({ width, height: 844 });
@@ -269,9 +266,7 @@ test('family-first model selection and GGUF submission without classification co
   await expect(page.getByText('생성 완료', { exact: true })).toBeVisible({ timeout: 10000 });
   await expect(page.getByRole('button', { name: '모델과 LoRA 계열 분류' })).toHaveCount(0);
   await page.getByLabel('모델 계열', { exact: true }).selectOption('krea2');
-  expect(
-    await page.evaluate(() => JSON.parse(localStorage.getItem('cm-settings')!).loras),
-  ).toHaveLength(0);
+  expect(await savedState(page, 'cm-settings').then((value) => value.loras)).toHaveLength(0);
 });
 test('four image families generate directly with their native graph', async ({ page }) => {
   await connect(page);
@@ -642,10 +637,8 @@ test('Model manager browses checkpoints and diffusion models, filters, applies t
 
   await detailDialog.getByRole('button', { name: '적용 후 생성 화면으로' }).click();
   await expect(page).toHaveURL(/\/create$/);
-  expect(
-    await page.evaluate(() => JSON.parse(localStorage.getItem('cm-settings')!).architecture),
-  ).toBe('krea2');
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cm-settings')!).model)).toBe(
+  expect(await savedState(page, 'cm-settings').then((value) => value.architecture)).toBe('krea2');
+  expect(await savedState(page, 'cm-settings').then((value) => value.model)).toBe(
     'Krea2/krea2_turbo.safetensors',
   );
 
@@ -696,7 +689,7 @@ test('sidebar cleanup, model dropdown, LoRA keyboard strength, ratio dropdown, a
   expect(Math.abs(familyBox!.y - modelBox!.y)).toBeLessThanOrEqual(2);
   await modelSelect.selectOption({ label: 'Flux1.D/another.safetensors' });
   await expect
-    .poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cm-settings')!).model))
+    .poll(() => savedState(page, 'cm-settings').then((value) => value.model))
     .toBe('Flux1.D/another.safetensors');
   await modelSelect.selectOption({ label: 'Flux1.D/test-model.safetensors' });
   await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -814,9 +807,7 @@ test('sidebar cleanup, model dropdown, LoRA keyboard strength, ratio dropdown, a
     otherPage.getByRole('button', { name: 'LoRA 1 모델 강도 값 직접 입력 (0.65)' }),
   ).toBeVisible();
   await expect
-    .poll(() =>
-      otherPage.evaluate(() => JSON.parse(localStorage.getItem('cm-settings') || '{}').model),
-    )
+    .poll(() => savedState(otherPage, 'cm-settings').then((value) => value.model))
     .toBe('Flux1.D/test-model.safetensors');
   await otherDeviceContext.close();
 });
@@ -964,7 +955,7 @@ test('example default image syncs to other devices and remix fills the create fo
     'checkpoints studio portrait, soft key light, 85mm',
   );
   await expect
-    .poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cm-settings')!)))
+    .poll(() => savedState(page, 'cm-settings'))
     .toMatchObject({
       seed: 777,
       random: false,
@@ -999,7 +990,7 @@ test('old JSON sync file is imported into the database once, then the database w
   await page.locator('summary').filter({ hasText: '프롬프트' }).click();
   await page.locator('summary').filter({ hasText: /^LoRA/ }).click();
   await expect
-    .poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cm-model-order') || '[]')))
+    .poll(() => savedState(page, 'cm-model-order'))
     .toEqual(['UNETLoader:예전.safetensors']);
   await request.post('/comfy/userdata/comfymui-state.json', {
     data: {
@@ -1042,5 +1033,5 @@ test('model download keeps tracking after the app loses the request', async ({ p
   await expect(
     page.getByRole('heading', { name: /Flux Soft Portrait v2 \(990777\)/ }),
   ).toBeVisible();
-  expect(await page.evaluate(() => localStorage.getItem('cm-downloads'))).toBe('[]');
+  expect(await savedState(page, 'cm-downloads')).toEqual([]);
 });

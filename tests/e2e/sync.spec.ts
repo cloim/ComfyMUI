@@ -39,13 +39,7 @@ test('two devices preserve conflicting settings and recover an archived device d
     );
     await second.route('**/api/state', blockWrites);
     await second.getByLabel('그리고 싶은 장면', { exact: true }).fill('휴대폰 오프라인 초안');
-    await expect
-      .poll(() =>
-        second.evaluate(() =>
-          JSON.parse(localStorage.getItem('cm-unsent-keys') || '[]').includes('cm-settings'),
-        ),
-      )
-      .toBe(true);
+    await expect(second.getByText(/서버 DB 연결을 확인해 주세요/)).toBeVisible();
     await first.getByLabel('그리고 싶은 장면', { exact: true }).fill('PC에서 바꾼 설정');
     await expect
       .poll(
@@ -101,13 +95,7 @@ test('two devices editing the same setting can keep this device draft', async ({
     await expect(secondPrompt).toHaveValue('같은 설정');
     await second.route('**/api/state', blockWrites);
     await secondPrompt.fill('휴대폰 버전');
-    await expect
-      .poll(() =>
-        second.evaluate(() =>
-          JSON.parse(localStorage.getItem('cm-unsent-keys') || '[]').includes('cm-settings'),
-        ),
-      )
-      .toBe(true);
+    await expect(second.getByText(/서버 DB 연결을 확인해 주세요/)).toBeVisible();
     await firstPrompt.fill('PC 버전');
     await expect.poll(() => serverPrompt(request)).toBe('PC 버전');
     await reconnect(second);
@@ -117,11 +105,9 @@ test('two devices editing the same setting can keep this device draft', async ({
       .getByRole('button', { name: '이 기기 초안 사용', exact: true })
       .click();
     await expect.poll(() => serverPrompt(request)).toBe('휴대폰 버전');
-    expect(
-      await second.evaluate(
-        () => JSON.parse(localStorage.getItem('cm-sync-archive') || '[]')[0].server.positive,
-      ),
-    ).toBe('PC 버전');
+    expect((await (await request.get('/api/state')).json()).syncArchive[0].server.positive).toBe(
+      'PC 버전',
+    );
   } finally {
     await a.close();
     await b.close();

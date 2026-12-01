@@ -3,6 +3,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { mergeById, mergeJobs, mergeFields } from './state-merge.mjs';
 
 export const STATE_KEY = /^cm-[a-z0-9-]{1,60}$/;
 
@@ -20,6 +22,16 @@ export function openStateDb(file) {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS attachments (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      mime TEXT NOT NULL,
+      data BLOB NOT NULL,
+      width INTEGER NOT NULL,
+      height INTEGER NOT NULL,
+      last_modified INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
   `);
   // Older installations have no revision column. Adding it preserves every value.
   if (
@@ -30,25 +42,65 @@ export function openStateDb(file) {
   ) {
     db.exec('ALTER TABLE state ADD COLUMN revision INTEGER NOT NULL DEFAULT 1');
   }
-  const selectAll = db.prepare('SELECT key, value, updated_at, revision FROM state');
-  const selectOne = db.prepare('SELECT value, updated_at, revision FROM state WHERE key = ?');
+  const selectAll = db.prepare(`SELECT key, value, updated_at, revision
+  FROM state`);
+  const selectOne = db.prepare(`SELECT value, updated_at, revision
+  FROM state
+ WHERE key = ?`);
   const upsert = db.prepare(
-    `INSERT INTO state (key, value, updated_at, revision) VALUES (?, ?, ?, 1)
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at,
-       revision = state.revision + 1`,
+    `INSERT INTO state (key, value, updated_at, revision)
+VALUES (?, ?, ?, 1)
+    ON CONFLICT(key) DO UPDATE
+   SET value = excluded.value, updated_at = excluded.updated_at, revision = state.revision + 1`,
   );
   const insertMissing = db.prepare(
     'INSERT OR IGNORE INTO state (key, value, updated_at) VALUES (?, ?, ?)',
   );
-  const getMeta = db.prepare('SELECT value FROM meta WHERE key = ?');
+  const getMeta = db.prepare(`SELECT value
+  FROM meta
+ WHERE key = ?`);
   const putMeta = db.prepare(
-    'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+    `INSERT INTO meta (key, value)
+VALUES (?, ?)
+    ON CONFLICT(key) DO UPDATE
+   SET value = excluded.value`,
   );
+  if (!getMeta.get('state-epoch')) putMeta.run('state-epoch', randomUUID());
+  const insertAttachment = db.prepare(
+    `INSERT INTO attachments (id, name, mime, data, width, height, last_modified, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const selectAttachment = db.prepare(
+    `SELECT name, mime, data, width, height, last_modified
+  FROM attachments
+ WHERE id = ?`,
+  );
+  const metadata = (key, fallback) => {
+    try {
+      return JSON.parse(getMeta.get(key)?.value ?? 'null') ?? fallback;
+    } catch {
+      return fallback;
+    }
+  };
+  const saveMetadata = (key, value) => putMeta.run(key, JSON.stringify(value));
+  const syncMetadata = () => ({
+    epoch: getMeta.get('state-epoch')?.value,
+    version: Number(getMeta.get('state-version')?.value || 0),
+    syncConflicts: metadata('sync-conflicts', []).map((item) => {
+      const row = selectOne.get(item.key);
+      return row ? { ...item, server: JSON.parse(row.value), revision: row.revision } : item;
+    }),
+    syncArchive: metadata('sync-archive', []).slice(0, 20),
+  });
+  function archiveConflict(item) {
+    saveMetadata('sync-archive', [item, ...metadata('sync-archive', [])].slice(0, 1000));
+  }
 
   function transaction(work) {
     db.exec('BEGIN IMMEDIATE');
     try {
       work();
+      putMeta.run('state-version', String(Number(getMeta.get('state-version')?.value || 0) + 1));
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
@@ -59,6 +111,31 @@ export function openStateDb(file) {
   return {
     close() {
       db.close();
+    },
+    syncMetadata,
+    addAttachment(info, data) {
+      const id = randomUUID();
+      insertAttachment.run(
+        id,
+        info.name,
+        info.mime,
+        data,
+        info.width,
+        info.height,
+        info.lastModified,
+        Date.now(),
+      );
+      return {
+        id,
+        name: info.name,
+        type: info.mime,
+        width: info.width,
+        height: info.height,
+        lastModified: info.lastModified,
+      };
+    },
+    attachment(id) {
+      return selectAttachment.get(id);
     },
     // { key: { value, updatedAt } }
     entries() {
@@ -89,28 +166,165 @@ export function openStateDb(file) {
     },
     // Each key is checked under the same write lock. An outdated client can never
     // overwrite a row; non-conflicting keys from the request still make progress.
-    compareAndWrite(values, revisions) {
+    compareAndWrite(values, revisions, options = {}) {
       /** @type {Record<string, { value: unknown, updatedAt: number, revision: number }>} */
       const entries = {};
       /** @type {Record<string, { value: unknown, updatedAt: number, revision: number }>} */
       const conflicts = {};
       transaction(() => {
+        const writers = metadata('state-writers', {});
+        let active = metadata('sync-conflicts', []);
         for (const [key, value] of Object.entries(values)) {
           if (!STATE_KEY.test(key)) throw new Error('Invalid state key');
           const row = selectOne.get(key);
           const revision = row?.revision ?? 0;
-          if (!Number.isSafeInteger(revisions?.[key]) || revisions[key] !== revision) {
-            conflicts[key] = row
-              ? { value: JSON.parse(row.value), updatedAt: row.updated_at, revision }
-              : { value: null, updatedAt: 0, revision: 0 };
+          const server = row ? JSON.parse(row.value) : null;
+          const writer = writers[key];
+          if (
+            typeof options.clientId === 'string' &&
+            Number.isSafeInteger(options.sequence) &&
+            options.sequence <= (writer?.seen?.[options.clientId] ?? -1)
+          ) {
+            entries[key] = { value: server, updatedAt: row?.updated_at ?? 0, revision };
             continue;
           }
+          const draft = active.find((item) => item.key === key);
+          if (draft && options.conflictDrafts?.includes(key)) {
+            if (draft.clientId !== options.clientId || options.sequence > (draft.sequence ?? 0))
+              Object.assign(draft, {
+                local: value,
+                clientId: options.clientId,
+                sequence: options.sequence,
+              });
+            conflicts[key] = { value: server, updatedAt: row?.updated_at ?? 0, revision };
+            continue;
+          }
+          const owned =
+            typeof options.clientId === 'string' &&
+            Number.isSafeInteger(options.sequence) &&
+            writer?.id === options.clientId;
+          if (owned && options.sequence <= writer.sequence) {
+            entries[key] = { value: server, updatedAt: row.updated_at, revision };
+            continue;
+          }
+          let next = value;
+          if (!Number.isSafeInteger(revisions?.[key]) || revisions[key] !== revision) {
+            if (JSON.stringify(value) === JSON.stringify(server)) {
+              entries[key] = { value: server, updatedAt: row?.updated_at ?? 0, revision };
+              continue;
+            }
+            const merged =
+              key === 'cm-scenarios'
+                ? mergeById(options.bases?.[key] ?? [], value, server)
+                : ['cm-jobs', 'cm-downloads'].includes(key)
+                  ? mergeJobs(options.bases?.[key] ?? [], value, server)
+                  : ['cm-settings', 'cm-modal-geometry', 'cm-gallery-view', 'cm-power'].includes(
+                        key,
+                      )
+                    ? mergeFields(options.bases?.[key] ?? {}, value, server)
+                    : null;
+            if (merged !== null) next = merged;
+            else if (!owned) {
+              conflicts[key] = { value: server, updatedAt: row?.updated_at ?? 0, revision };
+              const prior = active.find((item) => item.key === key);
+              if (prior) archiveConflict(prior);
+              active = [
+                ...active.filter((item) => item.key !== key),
+                {
+                  key,
+                  local: value,
+                  server,
+                  revision,
+                  detectedAt: Date.now(),
+                  clientId: options.clientId,
+                  sequence: options.sequence,
+                },
+              ];
+              continue;
+            }
+          }
           const updatedAt = Date.now();
-          upsert.run(key, JSON.stringify(value), updatedAt);
-          entries[key] = { value, updatedAt, revision: revision + 1 };
+          if (
+            options.archivePrevious?.includes(key) &&
+            row &&
+            JSON.stringify(server) !== JSON.stringify(next)
+          )
+            archiveConflict({ key, local: server, server: next, revision, detectedAt: updatedAt });
+          upsert.run(key, JSON.stringify(next), updatedAt);
+          entries[key] = { value: next, updatedAt, revision: revision + 1 };
+          if (typeof options.clientId === 'string' && Number.isSafeInteger(options.sequence))
+            writers[key] = {
+              id: options.clientId,
+              sequence: options.sequence,
+              seen: Object.fromEntries(
+                Object.entries({ ...writer?.seen, [options.clientId]: options.sequence }).slice(
+                  -100,
+                ),
+              ),
+            };
+          else writers[key] = { id: null, sequence: 0, seen: writer?.seen || {} };
         }
+        saveMetadata('state-writers', writers);
+        saveMetadata('sync-conflicts', active);
       });
-      return { entries, conflicts };
+      return { entries, conflicts, ...syncMetadata() };
+    },
+    resolveConflict(key, choice) {
+      transaction(() => {
+        const active = metadata('sync-conflicts', []);
+        const item = active.find((candidate) => candidate.key === key);
+        if (!item) return;
+        const row = selectOne.get(key);
+        const server = row ? JSON.parse(row.value) : null;
+        archiveConflict({ ...item, server, revision: row?.revision ?? 0 });
+        if (choice === 'local') upsert.run(key, JSON.stringify(item.local), Date.now());
+        saveMetadata(
+          'sync-conflicts',
+          active.filter((candidate) => candidate.key !== key),
+        );
+        const writers = metadata('state-writers', {});
+        writers[key] = { id: null, sequence: 0, seen: writers[key]?.seen || {} };
+        saveMetadata('state-writers', writers);
+      });
+    },
+    importBrowser(id, values, legacy = {}) {
+      if (getMeta.get('browser-import:' + id)) return;
+      transaction(() => {
+        for (const [key, value] of Object.entries(values)) {
+          if (!STATE_KEY.test(key)) continue;
+          const row = selectOne.get(key);
+          if (!row) upsert.run(key, JSON.stringify(value), Date.now());
+          else if (JSON.stringify(value) !== row.value) {
+            const server = JSON.parse(row.value);
+            const lists =
+              ['cm-scenarios', 'cm-jobs', 'cm-downloads'].includes(key) &&
+              [value, server].every(
+                (list) =>
+                  Array.isArray(list) && list.every((item) => item && typeof item.id === 'string'),
+              );
+            const merged = lists ? mergeById([], value, server) : null;
+            if (lists) {
+              // Import distinct records even when another record has two versions.
+              // Existing DB records win overlaps; the complete browser version is archived.
+              const union = merged ?? [
+                ...new Map([...value, ...server].map((item) => [item.id, item])).values(),
+              ];
+              upsert.run(key, JSON.stringify(union), Date.now());
+            }
+            if (merged === null)
+              archiveConflict({
+                key,
+                local: value,
+                server,
+                revision: row.revision,
+                detectedAt: Date.now(),
+              });
+          }
+        }
+        for (const item of [...(legacy.archive || []), ...(legacy.conflicts || [])])
+          if (item && STATE_KEY.test(item.key)) archiveConflict(item);
+        putMeta.run('browser-import:' + id, String(Date.now()));
+      });
     },
     // Keeps rows that already exist; used for the one-time legacy import.
     importMissing(entries) {
@@ -127,7 +341,9 @@ export function openStateDb(file) {
       putMeta.run(key, String(value));
     },
     reset() {
-      db.exec('DELETE FROM state; DELETE FROM meta;');
+      db.exec('DELETE FROM state; DELETE FROM meta; DELETE FROM attachments;');
+      putMeta.run('state-epoch', randomUUID());
+      putMeta.run('state-version', '0');
     },
   };
 }

@@ -1,234 +1,142 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { openStateDb } from '../state-db.mjs';
 
-let values: Map<string, string>;
-const response = (data: unknown, status = 200) =>
-  new Response(JSON.stringify(data), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  });
-const entry = (value: unknown, revision: number) => ({ value, revision, updatedAt: 1000 });
-
+let db: ReturnType<typeof openStateDb>;
+let offline = false;
 beforeEach(() => {
   vi.resetModules();
   vi.useFakeTimers();
-  values = new Map();
-  vi.stubGlobal('localStorage', {
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => values.set(key, String(value)),
-    removeItem: (key: string) => values.delete(key),
-  });
+  offline = false;
+  db = openStateDb(':memory:');
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (offline && init?.method === 'POST') throw new Error('offline');
+      if (url === '/api/state/resolve') {
+        const body = JSON.parse(init!.body as string);
+        db.resolveConflict(body.key, body.choice);
+        return Response.json({ entries: db.entries(), full: true, ...db.syncMetadata() });
+      }
+      if (init?.method === 'POST') {
+        const body = JSON.parse(init.body as string);
+        const result = db.compareAndWrite(body.values, body.revisions, body);
+        return Response.json(result, { status: Object.keys(result.conflicts).length ? 409 : 200 });
+      }
+      return Response.json({ entries: db.entries(), full: true, ...db.syncMetadata() });
+    }),
+  );
 });
 afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  db.close();
 });
 
-describe('versioned shared-state sync', () => {
-  it('retains an offline edit baseline on reconnect and preserves both conflicting values', async () => {
-    const fetch = vi
-      .fn()
-      .mockResolvedValueOnce(response({ entries: { 'cm-settings': entry({ steps: 20 }, 1) } }))
-      .mockResolvedValueOnce(response({ entries: { 'cm-settings': entry({ steps: 30 }, 2) } }))
-      .mockResolvedValueOnce(
-        response({ entries: {}, conflicts: { 'cm-settings': entry({ steps: 30 }, 2) } }, 409),
-      );
-    vi.stubGlobal('fetch', fetch);
-    const storage = await import('../src/storage');
-    await storage.fetchServerState();
-    storage.queueServerWrite('cm-settings', { steps: 10 });
-    await storage.fetchServerState();
-    await storage.flushServerWrites();
-    const sent = JSON.parse(fetch.mock.calls[2][1].body);
-    expect(sent.revisions['cm-settings']).toBe(1);
-    expect(storage.getSyncConflicts()).toMatchObject([
-      {
-        key: 'cm-settings',
-        local: { steps: 10 },
-        server: { steps: 30 },
-        revision: 2,
-      },
+describe('DB state synchronization', () => {
+  it('preserves the original edit baseline on reconnect and stores both conflicting values in SQLite', async () => {
+    db.write({ 'cm-settings': { steps: 20 } });
+    const state = await import('../src/storage');
+    await state.fetchServerState();
+    offline = true;
+    state.queueServerWrite('cm-settings', { steps: 10 });
+    await state.flushServerWrites();
+    db.write({ 'cm-settings': { steps: 30 } });
+    await state.fetchServerState();
+    offline = false;
+    await state.flushServerWrites();
+    expect(state.getSyncConflicts()).toMatchObject([
+      { key: 'cm-settings', local: { steps: 10 }, server: { steps: 30 } },
     ]);
-    expect(storage.unsentKeys().has('cm-settings')).toBe(true);
-    storage.queueServerWrite('cm-settings', { steps: 12 });
-    expect(storage.getSyncConflicts()[0].local).toEqual({ steps: 12 });
-    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(state.readState('cm-settings', {})).toEqual({ steps: 10 });
+    expect(db.syncMetadata().syncConflicts[0].local).toEqual({ steps: 10 });
+    state.queueServerWrite('cm-settings', { steps: 12 });
+    await state.flushServerWrites();
+    expect(db.entries()['cm-settings'].value).toEqual({ steps: 30 });
+    expect(db.syncMetadata().syncConflicts[0].local).toEqual({ steps: 12 });
   });
 
-  it('merges disjoint scenario edits against the current server version', async () => {
-    const a = { id: 'a', name: 'A' },
-      b = { id: 'b', name: 'B' };
-    const local = [{ ...a, name: 'local A' }, b];
-    const remote = [a, { ...b, name: 'remote B' }];
-    const merged = [
-      { ...a, name: 'local A' },
-      { ...b, name: 'remote B' },
+  it('merges different scenario edits in the DB', async () => {
+    const base = [
+      { id: 'a', name: 'A' },
+      { id: 'b', name: 'B' },
     ];
-    const fetch = vi
-      .fn()
-      .mockResolvedValueOnce(response({ entries: { 'cm-scenarios': entry([a, b], 1) } }))
-      .mockResolvedValueOnce(
-        response({ entries: {}, conflicts: { 'cm-scenarios': entry(remote, 2) } }, 409),
-      )
-      .mockResolvedValueOnce(
-        response({ entries: { 'cm-scenarios': entry(merged, 3) }, conflicts: {} }),
-      );
-    vi.stubGlobal('fetch', fetch);
-    const storage = await import('../src/storage');
-    await storage.fetchServerState();
-    storage.queueServerWrite('cm-scenarios', local);
-    await storage.flushServerWrites();
-    expect(storage.getSyncConflicts()).toEqual([]);
-    await storage.flushServerWrites();
-    expect(JSON.parse(fetch.mock.calls[2][1].body)).toEqual({
-      values: { 'cm-scenarios': merged },
-      revisions: { 'cm-scenarios': 2 },
-    });
-    expect(storage.unsentKeys().size).toBe(0);
+    db.write({ 'cm-scenarios': base });
+    const state = await import('../src/storage');
+    await state.fetchServerState();
+    state.queueServerWrite('cm-scenarios', [{ id: 'a', name: 'Local' }, base[1]]);
+    db.write({ 'cm-scenarios': [base[0], { id: 'b', name: 'Server' }] });
+    await state.flushServerWrites();
+    expect(db.entries()['cm-scenarios'].value).toEqual([
+      { id: 'a', name: 'Local' },
+      { id: 'b', name: 'Server' },
+    ]);
+    expect(state.getSyncConflicts()).toEqual([]);
   });
 
-  it('archives the device draft when choosing the server and permits restoring it', async () => {
-    values.set(
-      'cm-sync-conflicts',
-      JSON.stringify([
-        {
-          key: 'cm-settings',
-          local: { steps: 10 },
-          server: { steps: 30 },
-          revision: 2,
-          detectedAt: 100,
-        },
-      ]),
+  it('archives a conflicting draft when choosing server state, and restores it through the DB', async () => {
+    db.write({ 'cm-settings': { steps: 20 } });
+    const state = await import('../src/storage');
+    await state.fetchServerState();
+    state.queueServerWrite('cm-settings', { steps: 10 });
+    db.write({ 'cm-settings': { steps: 35 } });
+    await state.flushServerWrites();
+    await state.resolveSyncConflict('cm-settings', 'server');
+    expect(state.readState('cm-settings', {})).toEqual({ steps: 35 });
+    expect(state.getSyncArchive()[0].local).toEqual({ steps: 10 });
+    await state.restoreSyncDraft(state.getSyncArchive()[0]);
+    expect(db.entries()['cm-settings'].value).toEqual({ steps: 10 });
+    expect(state.getSyncArchive()[0].local).toEqual({ steps: 35 });
+  });
+
+  it('accepts a reset database without discarding a pending draft', async () => {
+    db.write({ 'cm-settings': { steps: 20 }, 'cm-model-order': ['old'] });
+    const state = await import('../src/storage');
+    await state.fetchServerState();
+    state.queueServerWrite('cm-settings', { steps: 42 });
+    db.reset();
+    await state.fetchServerState();
+    expect(state.readState('cm-model-order', [])).toEqual([]);
+    expect(state.readState('cm-settings', {})).toEqual({ steps: 42 });
+    await state.flushServerWrites();
+    expect(state.getSyncConflicts()[0].local).toEqual({ steps: 42 });
+  });
+
+  it('keeps a later pagehide write ahead of an older request, including after another browser edits', () => {
+    const key = 'cm-create-idea';
+    db.compareAndWrite({ [key]: 'newest' }, { [key]: 0 }, { clientId: 'a', sequence: 2 });
+    db.compareAndWrite({ [key]: 'old' }, { [key]: 0 }, { clientId: 'a', sequence: 1 });
+    expect(db.entries()[key].value).toBe('newest');
+    db.compareAndWrite({ [key]: 'other browser' }, { [key]: 1 }, { clientId: 'b', sequence: 1 });
+    const late = db.compareAndWrite({ [key]: 'old' }, { [key]: 0 }, { clientId: 'a', sequence: 1 });
+    expect(late.conflicts).toEqual({});
+    expect(db.entries()[key].value).toBe('other browser');
+  });
+
+  it('merges different setting fields and prevents stale job progress from undoing completion', () => {
+    const base = { positive: 'before', steps: 20 };
+    db.write({ 'cm-settings': base });
+    db.compareAndWrite({ 'cm-settings': { ...base, positive: 'after' } }, { 'cm-settings': 1 });
+    db.compareAndWrite(
+      { 'cm-settings': { ...base, steps: 30 } },
+      { 'cm-settings': 1 },
+      { bases: { 'cm-settings': base } },
     );
-    const fetch = vi
-      .fn()
-      .mockResolvedValueOnce(response({ entries: { 'cm-settings': entry({ steps: 35 }, 3) } }))
-      .mockResolvedValueOnce(response({ entries: { 'cm-settings': entry({ steps: 35 }, 3) } }))
-      .mockResolvedValueOnce(
-        response({ entries: { 'cm-settings': entry({ steps: 10 }, 4) }, conflicts: {} }),
-      );
-    vi.stubGlobal('fetch', fetch);
-    const storage = await import('../src/storage');
-    await storage.resolveSyncConflict('cm-settings', 'server');
-    expect(storage.getSyncConflicts()).toEqual([]);
-    expect(JSON.parse(values.get('cm-settings')!)).toEqual({ steps: 35 });
-    expect(storage.getSyncArchive()[0].local).toEqual({ steps: 10 });
-    await storage.restoreSyncDraft(storage.getSyncArchive()[0]);
-    expect(JSON.parse(fetch.mock.calls[2][1].body).revisions['cm-settings']).toBe(3);
-    expect(JSON.parse(values.get('cm-settings')!)).toEqual({ steps: 10 });
-    expect(storage.getSyncArchive()[0].local).toEqual({ steps: 35 });
-  });
-
-  it('adopts a missing clean key after a database reset but keeps dirty baselines', async () => {
-    const fetch = vi
-      .fn()
-      .mockResolvedValueOnce(
-        response({
-          entries: {
-            'cm-settings': entry({ steps: 20 }, 4),
-            'cm-scenarios': entry([], 3),
-          },
-        }),
-      )
-      .mockResolvedValueOnce(response({ entries: {} }))
-      .mockResolvedValueOnce(
-        response(
-          {
-            entries: { 'cm-scenarios': entry([], 1) },
-            conflicts: { 'cm-settings': entry(null, 0) },
-          },
-          409,
-        ),
-      );
-    vi.stubGlobal('fetch', fetch);
-    const storage = await import('../src/storage');
-    await storage.fetchServerState();
-    storage.queueServerWrite('cm-settings', { steps: 25 });
-    await storage.fetchServerState();
-    storage.queueServerWrite('cm-scenarios', []);
-    await storage.flushServerWrites();
-    expect(JSON.parse(fetch.mock.calls[2][1].body).revisions).toEqual({
-      'cm-settings': 4,
-      'cm-scenarios': 0,
-    });
-    expect(storage.getSyncConflicts()[0]).toMatchObject({
-      local: { steps: 25 },
-      server: null,
-      revision: 0,
-    });
-  });
-
-  it('archives unsent current edits before restoring an older draft', async () => {
-    const fetch = vi
-      .fn()
-      .mockResolvedValueOnce(response({ entries: { 'cm-settings': entry({ steps: 20 }, 1) } }))
-      .mockResolvedValueOnce(response({ entries: { 'cm-settings': entry({ steps: 20 }, 1) } }))
-      .mockResolvedValueOnce(
-        response({ entries: { 'cm-settings': entry({ steps: 10 }, 2) }, conflicts: {} }),
-      );
-    vi.stubGlobal('fetch', fetch);
-    const storage = await import('../src/storage');
-    await storage.fetchServerState();
-    storage.queueServerWrite('cm-settings', { steps: 45 });
-    await storage.restoreSyncDraft({
-      key: 'cm-settings',
-      local: { steps: 10 },
-      server: { steps: 20 },
-      revision: 1,
-      detectedAt: 50,
-    });
-    expect(storage.getSyncArchive()[0].local).toEqual({ steps: 45 });
-    expect(JSON.parse(fetch.mock.calls[2][1].body).values['cm-settings']).toEqual({ steps: 10 });
-  });
-
-  it('recovers pending writes and their original versions after a reload', async () => {
-    const fetch = vi
-      .fn()
-      .mockResolvedValueOnce(response({ entries: { 'cm-settings': entry({ steps: 20 }, 4) } }))
-      .mockRejectedValueOnce(new TypeError('offline'));
-    vi.stubGlobal('fetch', fetch);
-    let storage = await import('../src/storage');
-    await storage.fetchServerState();
-    storage.queueServerWrite('cm-settings', { steps: 42 });
-    await storage.flushServerWrites();
-    vi.resetModules();
-    fetch.mockResolvedValueOnce(
-      response({ entries: { 'cm-settings': entry({ steps: 42 }, 5) }, conflicts: {} }),
+    expect(db.entries()['cm-settings'].value).toEqual({ positive: 'after', steps: 30 });
+    const job = { id: 'job', createdAt: 1, status: 'queued', progress: 0 };
+    db.write({ 'cm-jobs': [job] });
+    db.compareAndWrite(
+      { 'cm-jobs': [{ ...job, status: 'complete', progress: 100 }] },
+      { 'cm-jobs': 1 },
     );
-    storage = await import('../src/storage');
-    await storage.flushServerWrites();
-    expect(JSON.parse(fetch.mock.calls[2][1].body)).toEqual({
-      values: { 'cm-settings': { steps: 42 } },
-      revisions: { 'cm-settings': 4 },
+    db.compareAndWrite(
+      { 'cm-jobs': [{ ...job, status: 'running', progress: 25 }] },
+      { 'cm-jobs': 1 },
+      { bases: { 'cm-jobs': [job] } },
+    );
+    expect((db.entries()['cm-jobs'].value as any[])[0]).toMatchObject({
+      status: 'complete',
+      progress: 100,
     });
-    expect(storage.unsentKeys().size).toBe(0);
-  });
-
-  it('uses the acknowledged revision for edits made while another write is in flight', async () => {
-    let complete!: (result: Response) => void;
-    const fetch = vi
-      .fn()
-      .mockResolvedValueOnce(response({ entries: { 'cm-settings': entry({ steps: 20 }, 1) } }))
-      .mockImplementationOnce(
-        () =>
-          new Promise<Response>((resolve) => {
-            complete = resolve;
-          }),
-      )
-      .mockResolvedValueOnce(
-        response({ entries: { 'cm-settings': entry({ steps: 40 }, 3) }, conflicts: {} }),
-      );
-    vi.stubGlobal('fetch', fetch);
-    const storage = await import('../src/storage');
-    await storage.fetchServerState();
-    storage.queueServerWrite('cm-settings', { steps: 30 });
-    const saving = storage.flushServerWrites();
-    storage.queueServerWrite('cm-settings', { steps: 40 });
-    expect(JSON.parse(values.get('cm-sync-pending')!)['cm-settings']).toEqual({ steps: 40 });
-    complete(response({ entries: { 'cm-settings': entry({ steps: 30 }, 2) }, conflicts: {} }));
-    await saving;
-    await storage.flushServerWrites();
-    expect(JSON.parse(fetch.mock.calls[2][1].body).revisions['cm-settings']).toBe(2);
-    expect(storage.unsentKeys().size).toBe(0);
   });
 });

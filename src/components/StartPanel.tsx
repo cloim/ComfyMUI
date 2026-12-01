@@ -4,13 +4,12 @@ import { useStudioSelector } from '../studio';
 import { assistEncoder } from '../assist';
 import { selectedEntry } from '../models';
 import { IconButton, Modal, Section, Spinner } from './ui';
-import { idbGet, idbSet } from '../storage';
-import { readStored } from '../domain';
+import { flushServerWrites } from '../storage';
+import { useDatabaseState } from '../db-state';
 
 type Photo = { file: File; url: string; width: number; height: number };
 const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 const PHOTO_KEY = 'cm-create-attachment';
-const IDEA_KEY = 'cm-create-idea';
 async function readPhoto(file: File): Promise<Photo> {
   if (!PHOTO_TYPES.includes(file.type) || file.size > 20 * 1024 * 1024)
     throw new Error('20MB 이하의 JPG, PNG 또는 WebP 사진을 넣어 주세요');
@@ -55,14 +54,17 @@ export function StartPanel() {
     notify: s.notify,
     textEncoder: s.textEncoder,
   }));
-  const [idea, setIdea] = useState(() => {
-    const saved = readStored<unknown>(IDEA_KEY, '');
-    return typeof saved === 'string' ? saved : '';
-  });
+  const [idea, setIdea] = useDatabaseState('cm-create-idea', '');
+  const [attachment, setAttachment] = useDatabaseState<{
+    id: string;
+    name: string;
+    type: string;
+    lastModified: number;
+  } | null>(PHOTO_KEY, null);
   const [photo, setPhoto] = useState<Photo | null>(null);
   const [working, setWorking] = useState(false);
   const [preview, setPreview] = useState(false);
-  const [countText, setCountText] = useState('1');
+  const [countText, setCountText] = useDatabaseState('cm-create-count', '1');
   const countValue = Number(countText);
   const count = Number.isFinite(countValue) ? Math.max(1, Math.round(countValue)) : 1;
   const architecture = settings.architecture;
@@ -73,30 +75,35 @@ export function StartPanel() {
   const [dragging, setDragging] = useState(false);
   const abort = useRef<AbortController | null>(null);
   const photoRevision = useRef(0);
-  const photoWrites = useRef(Promise.resolve());
   useEffect(() => {
     if (photo) setSettings((prev) => ({ ...prev, width: photo.width, height: photo.height }));
   }, [architecture]);
   useEffect(() => {
-    let stopped = false;
-    const revision = photoRevision.current;
-    void idbGet<{ file: Blob; name: string; lastModified: number } | null>(PHOTO_KEY)
-      .then(async (saved) => {
-        if (!saved || stopped || revision !== photoRevision.current) return;
-        const restored = await readPhoto(
-          new File([saved.file], saved.name, {
-            type: saved.file.type,
-            lastModified: saved.lastModified,
-          }),
-        );
-        if (stopped || revision !== photoRevision.current) URL.revokeObjectURL(restored.url);
+    const revision = ++photoRevision.current;
+    const controller = new AbortController();
+    if (!attachment) {
+      setPhoto(null);
+      return;
+    }
+    void fetch(`/api/attachments/${encodeURIComponent(attachment.id)}`, {
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error('DB에 보관한 사진을 불러오지 못했습니다');
+        const file = new File([await response.blob()], attachment.name, {
+          type: attachment.type,
+          lastModified: attachment.lastModified,
+        });
+        const restored = await readPhoto(file);
+        if (revision !== photoRevision.current || controller.signal.aborted)
+          URL.revokeObjectURL(restored.url);
         else setPhoto(restored);
       })
-      .catch(() => notify('보관한 사진을 다시 첨부해 주세요'));
-    return () => {
-      stopped = true;
-    };
-  }, []);
+      .catch((error) => {
+        if (!controller.signal.aborted) notify(error.message);
+      });
+    return () => controller.abort();
+  }, [attachment]);
   useEffect(() => () => abort.current?.abort(), []);
   useEffect(() => () => void (photo && URL.revokeObjectURL(photo.url)), [photo]);
 
@@ -126,16 +133,20 @@ export function StartPanel() {
         height: next.height,
         referenceStrength: prev.referenceStrength ?? 0.65,
       }));
-      photoWrites.current = photoWrites.current
-        .catch(() => {})
-        .then(() =>
-          idbSet(PHOTO_KEY, {
-            file: next.file,
-            name: next.file.name,
-            lastModified: next.file.lastModified,
-          }),
-        );
-      await photoWrites.current;
+      const params = new URLSearchParams({
+        name: next.file.name,
+        lastModified: String(next.file.lastModified),
+      });
+      const response = await fetch(`/api/attachments?${params}`, {
+        method: 'POST',
+        headers: { 'Content-Type': next.file.type },
+        body: next.file,
+      });
+      if (!response.ok) throw new Error('사진을 DB에 보관하지 못했습니다');
+      const saved = await response.json();
+      if (revision !== photoRevision.current) return;
+      setAttachment(saved);
+      await flushServerWrites();
     } catch (e) {
       notify((e as Error).message);
     }
@@ -145,8 +156,8 @@ export function StartPanel() {
     setPhoto(null);
     setPreview(false);
     setSettings((prev) => ({ ...prev, firstFrame: null, editSource: undefined }));
-    photoWrites.current = photoWrites.current.catch(() => {}).then(() => idbSet(PHOTO_KEY, null));
-    void photoWrites.current.catch(() => notify('사진 보관함의 저장 공간을 확인해 주세요'));
+    setAttachment(null);
+    void flushServerWrites();
   }
   async function run() {
     if (!ready || working) return;
@@ -239,15 +250,7 @@ export function StartPanel() {
             <span className="sr-only">만들고 싶은 것</span>
             <textarea
               value={idea}
-              onChange={(e) => {
-                const value = e.currentTarget.value;
-                setIdea(value);
-                try {
-                  localStorage.setItem(IDEA_KEY, JSON.stringify(value));
-                } catch {
-                  // Keep editing available when browser storage is unavailable.
-                }
-              }}
+              onChange={(e) => setIdea(e.currentTarget.value)}
               onPaste={onPaste}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {

@@ -87,11 +87,24 @@ export function fetchInfo(base: string, signal?: AbortSignal, refresh = false) {
 }
 
 export async function checkConnection(base: string, signal?: AbortSignal) {
-  const queue = await request<Queue>(base, '/queue', {
-    signal: signal
-      ? AbortSignal.any([signal, AbortSignal.timeout(1000)])
-      : AbortSignal.timeout(1000),
-  });
+  const probe = () =>
+    request<Queue>(base, '/queue', {
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(5000)])
+        : AbortSignal.timeout(5000),
+      priority: 'high',
+    });
+  let queue: Queue;
+  try {
+    queue = await probe();
+  } catch (error) {
+    if (
+      signal?.aborted ||
+      (error instanceof ApiError && error.status !== 0 && ![502, 503, 504].includes(error.status))
+    )
+      throw error;
+    queue = await probe();
+  }
   if (!Array.isArray(queue?.queue_running) || !Array.isArray(queue?.queue_pending))
     throw new ApiError('ComfyUI 서버 응답을 확인해 주세요');
 }

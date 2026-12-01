@@ -6,7 +6,8 @@ import { unlink } from 'node:fs/promises';
 import { listGallery, invalidateGallery } from './gallery.mjs';
 import { resolve, join, dirname, sep } from 'node:path';
 import { createHash } from 'node:crypto';
-import { openStateDb, STATE_KEY } from './state-db.mjs';
+import { openStateDb } from './state-db.mjs';
+import { stateApi } from './state-api.mjs';
 import { objectInfoMiddleware } from './object-info.mjs';
 import { automaticProfileService } from './auto-profiles.mjs';
 
@@ -199,74 +200,12 @@ app.post('/api/outputs/delete', express.json({ limit: '256kb' }), async (req, re
   res.json(result);
 });
 
-// Before the database existed, devices synced through a JSON file in ComfyUI's user
-// folder. Its entries are copied in once; rows a device already wrote are kept.
-let legacyImport = null;
-async function importLegacyState() {
-  if (stateDb.meta('legacy-import')) return;
-  legacyImport ??= (async () => {
-    try {
-      const res = await fetch(`${upstream}/userdata/comfymui-state.json`, {
-        signal: AbortSignal.timeout(3000),
-      });
-      if (res.ok) {
-        const data = await res.json().catch(() => null);
-        const entries = {};
-        for (const [key, entry] of Object.entries(data?.entries || {})) {
-          if (STATE_KEY.test(key) && entry && 'value' in entry) entries[key] = entry;
-        }
-        stateDb.importMissing(entries);
-      }
-      // Unreachable ComfyUI leaves the flag unset so the import runs again later.
-      if (res.ok || res.status === 404) stateDb.setMeta('legacy-import', Date.now());
-    } catch {
-      /* ComfyUI is offline; try on the next read. */
-    } finally {
-      legacyImport = null;
-    }
-  })();
-  await legacyImport;
-}
-
-app.get('/api/state', async (req, res) => {
-  if (!sameOrigin(req))
-    return res.status(403).json({ error: { message: '같은 앱 주소에서 요청해 주세요' } });
-  await importLegacyState();
-  res.setHeader('Cache-Control', 'no-store');
-  res.json({ entries: stateDb.entries() });
+const databaseApi = stateApi(stateDb, {
+  upstream,
+  sameOrigin,
+  testReset: process.env.STATE_TEST_RESET === '1',
 });
-
-app.post('/api/state', express.json({ limit: '8mb' }), (req, res) => {
-  if (!sameOrigin(req))
-    return res.status(403).json({ error: { message: '같은 앱 주소에서 요청해 주세요' } });
-  const values = req.body?.values;
-  if (!values || typeof values !== 'object' || Array.isArray(values))
-    return res.status(400).json({ error: { message: '저장할 값이 없습니다' } });
-  const bad = Object.keys(values).filter((key) => !STATE_KEY.test(key));
-  if (bad.length)
-    return res
-      .status(400)
-      .json({ error: { message: `저장할 수 없는 항목입니다: ${bad.join(', ')}` } });
-  const revisions = req.body?.revisions;
-  if (
-    !revisions ||
-    typeof revisions !== 'object' ||
-    Array.isArray(revisions) ||
-    Object.keys(values).some((key) => !Number.isSafeInteger(revisions[key]) || revisions[key] < 0)
-  ) {
-    return res.status(428).json({ error: { message: '저장 전에 최신 설정을 확인해 주세요' } });
-  }
-  const result = stateDb.compareAndWrite(values, revisions);
-  res.status(Object.keys(result.conflicts).length ? 409 : 200).json(result);
-});
-
-// Tests start each case from an empty database.
-if (process.env.STATE_TEST_RESET === '1') {
-  app.post('/api/state/reset', (_req, res) => {
-    stateDb.reset();
-    res.json({ ok: true });
-  });
-}
+app.use(databaseApi);
 
 app.get('/comfy/thumb', handleThumbnail);
 app.get('/comfy-thumb', handleThumbnail);
@@ -318,23 +257,44 @@ const downloadProxy = createProxyMiddleware({
     },
   },
 });
-const automaticProfiles = automaticProfileService(upstream, { enabled: process.env.STATE_TEST_RESET !== '1', cacheDir: join(dirname(process.env.STATE_DB || resolve('data/comfymui.db')), 'generation-profiles') });
+const automaticProfiles = automaticProfileService(upstream, {
+  database: stateDb,
+  enabled: process.env.STATE_TEST_RESET !== '1',
+  cacheDir: join(
+    dirname(process.env.STATE_DB || resolve('data/comfymui.db')),
+    'generation-profiles',
+  ),
+});
 app.use(automaticProfiles.middleware);
 app.use(objectInfoMiddleware(upstream, { prewarm: true, onInfo: automaticProfiles.observe }));
 app.use('/comfy', downloadProxy);
 app.use('/comfy', proxy);
-app.use(
-  express.static('dist', {
-    setHeaders(res, path) {
-      if (path.endsWith('sw.js') || path.endsWith('index.html'))
-        res.setHeader('Cache-Control', 'no-cache');
-    },
-  }),
-);
-app.get('/{*path}', (_req, res) => {
-  res.setHeader('Cache-Control', 'no-cache');
-  res.sendFile('dist/index.html', { root: process.cwd() });
-});
+if (process.env.STATE_TEST_RESET === '1' && process.env.STATE_TEST_SOURCE === '1') {
+  const { createServer } = await import('vite');
+  const vite = await createServer({
+    server: { middlewareMode: true, hmr: false, watch: null },
+    appType: 'custom',
+  });
+  app.use(vite.middlewares);
+  app.get('/{*path}', async (req, res) => {
+    res
+      .type('html')
+      .send(await vite.transformIndexHtml(req.originalUrl, readFileSync('index.html', 'utf8')));
+  });
+} else {
+  app.use(
+    express.static('dist', {
+      setHeaders(res, path) {
+        if (path.endsWith('sw.js') || path.endsWith('index.html'))
+          res.setHeader('Cache-Control', 'no-cache');
+      },
+    }),
+  );
+  app.get('/{*path}', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache');
+    res.sendFile('dist/index.html', { root: process.cwd() });
+  });
+}
 const server = app.listen(Number(process.env.PORT || 8189), process.env.HOST || '0.0.0.0', () =>
   console.log('ComfyMUI ready'),
 );

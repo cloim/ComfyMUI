@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useDatabaseState } from './db-state';
+import { useEffect, useRef } from 'react';
 import { cancelLoraDownload, downloadCivitaiLora, fetchLoraList } from './lora-manager';
 import { fetchModelList } from './model-manager';
 
@@ -30,23 +31,6 @@ const POLL_MS = 1500;
 const STALL_MS = 5 * 60_000;
 // After the transfer reaches 100%, wait this long for the library to list the file.
 const INDEX_WAIT_MS = 2 * 60_000;
-
-function loadDownloads(): TrackedDownload[] {
-  try {
-    const value = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
-    return Array.isArray(value) ? value : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveDownloads(list: TrackedDownload[]) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
-  } catch {
-    /* Tracking still works for this session */
-  }
-}
 
 // LoRA Manager answers { success, progress: number, bytes_downloaded, ... }.
 export async function pollDownloadProgress(base: string, id: string): Promise<ProgressPoll> {
@@ -90,7 +74,7 @@ export function useDownloadTracker({
   notify: (message: string) => void;
   onFinished: (download: TrackedDownload, outcome: DownloadOutcome) => void;
 }) {
-  const [downloads, setDownloads] = useState<TrackedDownload[]>(loadDownloads);
+  const [downloads, setDownloads] = useDatabaseState<TrackedDownload[]>(STORAGE_KEY, []);
   const listRef = useRef(downloads);
   listRef.current = downloads;
   const callbacks = useRef({ notify, onFinished });
@@ -106,7 +90,6 @@ export function useDownloadTracker({
   function update(fn: (prev: TrackedDownload[]) => TrackedDownload[]) {
     setDownloads((prev) => {
       const next = fn(prev);
-      saveDownloads(next);
       return next;
     });
   }

@@ -1,3 +1,4 @@
+import { useDatabaseState } from '../db-state';
 import { useEffect, useState } from 'react';
 import { Maximize2 } from 'lucide-react';
 import { useStudio } from '../studio';
@@ -13,21 +14,6 @@ import { Field, Modal, SelectControl } from './ui';
 
 const STORAGE_KEY = 'cm-upscale';
 type Choice = { model: string; scale: number; refine: number };
-function readChoice(): Partial<Choice> {
-  try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
-  } catch {
-    return {};
-  }
-}
-function saveChoice(choice: Choice) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(choice));
-  } catch {
-    // The last choice is a convenience only.
-  }
-}
-
 export function UpscaleDialog({
   job,
   open,
@@ -41,11 +27,15 @@ export function UpscaleDialog({
   const models = options(info, 'UpscaleModelLoader', 'model_name');
   const base = baseSettings(job.settings);
   const fits = (scale: number) => base.width * scale <= 4096 && base.height * scale <= 4096;
-  const [choice, setChoice] = useState<Choice>({ model: '', scale: 2, refine: 0.2 });
+  const [choice, setChoice] = useDatabaseState<Choice>(STORAGE_KEY, {
+    model: '',
+    scale: 2,
+    refine: 0.2,
+  });
   const [imageIndex, setImageIndex] = useState(0);
   useEffect(() => {
     if (!open) return;
-    const saved = readChoice();
+    const saved = choice;
     const scale = UPSCALE_SCALES.includes(saved.scale!) && fits(saved.scale!) ? saved.scale! : 2;
     setChoice({
       model: models.includes(saved.model || '') ? saved.model! : models[0] || '',
@@ -58,7 +48,6 @@ export function UpscaleDialog({
   const target = upscaleSize(base.width, base.height, choice.scale);
   const refine = UPSCALE_REFINES.find((r) => r.value === choice.refine) || UPSCALE_REFINES[0];
   function start() {
-    saveChoice(choice);
     const picked = { ...job, images: [job.images[imageIndex] || job.images[0]] };
     generateUpscale(picked, choice.model, choice.scale, choice.refine);
     onClose();

@@ -97,4 +97,52 @@ describe('state database', () => {
     for (const key of ['settings', 'cm-', 'cm-Settings', 'cm-a/b', `cm-${'x'.repeat(61)}`])
       expect(STATE_KEY.test(key)).toBe(false);
   });
+
+  it('keeps attachment bytes, imported state and conflict drafts after reopening the DB', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'comfymui-durable-db-'));
+    const file = join(dir, 'state.db');
+    let db = openStateDb(file);
+    try {
+      const photo = db.addAttachment(
+        { name: 'photo.png', mime: 'image/png', width: 640, height: 480, lastModified: 123 },
+        Buffer.from('photo bytes'),
+      );
+      db.write({ 'cm-create-idea': 'server', 'cm-scenarios': [{ id: 'shared', name: 'server' }] });
+      db.importBrowser('browser-a', {
+        'cm-create-attachment': photo,
+        'cm-create-idea': 'old browser',
+        'cm-scenarios': [
+          { id: 'shared', name: 'browser' },
+          { id: 'unique', name: 'keep me' },
+        ],
+      });
+      db.importBrowser('browser-a', { 'cm-create-idea': 'second import must be ignored' });
+      const epoch = db.syncMetadata().epoch;
+      db.close();
+      db = openStateDb(file);
+      expect(db.syncMetadata().epoch).toBe(epoch);
+      expect(db.entries()['cm-create-idea'].value).toBe('server');
+      expect(db.entries()['cm-create-attachment'].value).toEqual(photo);
+      expect(Buffer.from(db.attachment(photo.id)!.data as Uint8Array)).toEqual(
+        Buffer.from('photo bytes'),
+      );
+      expect(db.entries()['cm-scenarios'].value).toEqual([
+        { id: 'shared', name: 'server' },
+        { id: 'unique', name: 'keep me' },
+      ]);
+      expect(db.syncMetadata().syncArchive).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ key: 'cm-create-idea', local: 'old browser' }),
+          expect.objectContaining({
+            key: 'cm-scenarios',
+            local: expect.arrayContaining([{ id: 'shared', name: 'browser' }]),
+          }),
+        ]),
+      );
+      expect(db.meta('browser-import:browser-a')).toBeTruthy();
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

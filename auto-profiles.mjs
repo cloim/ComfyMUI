@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { choices, prepareAutomaticProfile, validateTemplateGraph } from './workflow-template.mjs';
 import { profileManager } from './profile-manager.mjs';
+import { profileStorage } from './profile-storage.mjs';
 
 const repository = 'https://raw.githubusercontent.com/Comfy-Org/workflow_templates';
 const normalize = (value) =>
@@ -105,6 +105,7 @@ export function automaticProfileService(
     cacheDir = resolve('data/generation-profiles'),
     enabled = true,
     now = Date.now,
+    database = /** @type {any} */ (undefined),
   } = {},
 ) {
   const cacheFile = join(
@@ -120,7 +121,12 @@ export function automaticProfileService(
     indexCache,
     observedAt = 0,
     schemaPending;
-  const management = profileManager(cacheFile.replace(/\.json$/, '.managed.json'), () => info);
+  const management = profileManager(
+    cacheFile.replace(/\.json$/, '.managed.json'),
+    () => info,
+    database,
+  );
+  const catalogStore = profileStorage(cacheFile, database);
   async function managedStatus() {
     await loaded;
     await management.ingest(state.profiles);
@@ -130,9 +136,10 @@ export function automaticProfileService(
       ready: Boolean(info),
     };
   }
-  const loaded = readFile(cacheFile, 'utf8')
-    .then((raw) => {
-      const saved = JSON.parse(raw);
+  const loaded = catalogStore
+    .load()
+    .then((saved) => {
+      if (!saved) return;
       if (saved.version === 1 && Array.isArray(saved.profiles)) {
         state.profiles = saved.profiles;
         state.revision = saved.revision || '';
@@ -235,12 +242,7 @@ export function automaticProfileService(
           if (reason) waiting.push({ name: model.name, reason });
         }
       }
-      await mkdir(cacheDir, { recursive: true });
-      await writeFile(
-        cacheFile + '.tmp',
-        JSON.stringify({ version: 1, revision: state.revision, profiles }),
-      );
-      await rename(cacheFile + '.tmp', cacheFile);
+      await catalogStore.save({ version: 1, revision: state.revision, profiles });
     } catch (error) {
       state.error = error.message;
       for (const model of models)

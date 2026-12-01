@@ -1150,4 +1150,5 @@ process.env.PORT = '4174';
 process.env.COMFY_OUTPUT_DIR = outputDir;
 process.env.STATE_DB = join(mkdtempSync(join(tmpdir(), 'comfymui-e2e-state-')), 'state.db');
 process.env.STATE_TEST_RESET = '1';
+process.env.STATE_TEST_SOURCE = '1';
 await import('../server.mjs');

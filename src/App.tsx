@@ -10,6 +10,7 @@ import ModelLibrary from './screens/ModelLibrary';
 import Settings from './screens/Settings';
 import { usePwa } from './pwa';
 import { SyncConflicts } from './components/SyncConflicts';
+import { DatabaseStateProvider, useDatabaseStatus } from './db-state';
 const Scenario = lazy(() => import('./screens/Scenario'));
 const nav = [
   { path: '/create', label: '만들기', icon: Sparkles },
@@ -20,9 +21,11 @@ const nav = [
 ];
 export default function App() {
   return (
-    <StudioProvider>
-      <Shell />
-    </StudioProvider>
+    <DatabaseStateProvider>
+      <StudioProvider>
+        <Shell />
+      </StudioProvider>
+    </DatabaseStateProvider>
   );
 }
 // Server status. Shown beside the sidebar brand; the header keeps it only on widths
@@ -68,7 +71,8 @@ function ConnectionBadge({ state, className }: { state: string; className: strin
 function Shell() {
   const location = useLocation();
   const page = nav.find((n) => n.path === location.pathname);
-  const { connectionState, online, notice, storageError, active } = useStudio();
+  const { connectionState, online, notice, active } = useStudio();
+  const { error: storageError } = useDatabaseStatus();
   const pwa = usePwa();
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [headerSlot, setHeaderSlot] = useState<HTMLDivElement | null>(null);
@@ -199,10 +203,10 @@ function Shell() {
             {!online ? (
               <>
                 <WifiOff size={14} />
-                오프라인 | 저장한 설정을 사용할 수 있어요
+                오프라인 | 변경 사항은 연결 복구 후 DB에 저장합니다
               </>
             ) : (
-              '기기 저장 공간을 확인해 주세요. 변경 사항은 현재 화면에 유지됩니다'
+              '서버 DB 연결을 확인해 주세요. 저장 대기 중인 변경 사항은 현재 화면에 유지됩니다'
             )}
           </div>
         )}

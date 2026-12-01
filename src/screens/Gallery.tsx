@@ -1,3 +1,5 @@
+import { useDatabaseState } from '../db-state';
+import { queueServerWrite } from '../storage';
 import { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
 import {
   Images,
@@ -73,10 +75,13 @@ export default function Gallery() {
   }, [gallery, localJobs, fileJobs, writtenTimes]);
   const [deleting, setDeleting] = useState(false);
   const [previewJob, setPreviewJob] = useState<Job | null>(null);
-  const [savedView] = useState(readGalleryView);
-  const [search, setSearch] = useState(savedView.search);
-  const [familyFilter, setFamilyFilter] = useState(savedView.family);
-  const [loraFilter, setLoraFilter] = useState(savedView.lora);
+  const [savedView, setSavedView] = useDatabaseState(GALLERY_VIEW_KEY, readGalleryView());
+  const search = savedView.search;
+  const setSearch = (search: string) => setSavedView((prev) => ({ ...prev, search }));
+  const familyFilter = savedView.family;
+  const setFamilyFilter = (family: string) => setSavedView((prev) => ({ ...prev, family }));
+  const loraFilter = savedView.lora;
+  const setLoraFilter = (lora: string) => setSavedView((prev) => ({ ...prev, lora }));
   const [refreshing, setRefreshing] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const restorePending = useRef(true);
@@ -85,19 +90,16 @@ export default function Gallery() {
   const pendingResizeTop = useRef<number | null>(null);
   const [scrollTop, setScrollTop] = useState(savedView.scrollTop);
   const lastScrollTopRef = useRef(savedView.scrollTop);
+  const remoteScrollRef = useRef<number | null>(null);
   const viewRef = useRef(savedView);
   viewRef.current = {
     search,
     family: familyFilter,
     lora: loraFilter,
-    scrollTop: viewRef.current.scrollTop,
+    scrollTop: savedView.scrollTop,
   };
   const persistView = () => {
-    try {
-      sessionStorage.setItem(GALLERY_VIEW_KEY, JSON.stringify(viewRef.current));
-    } catch {
-      /* Private browsing can restrict session storage. */
-    }
+    queueServerWrite(GALLERY_VIEW_KEY, viewRef.current, savedView);
   };
   const resetScroll = () => {
     restorePending.current = false;
@@ -209,6 +211,15 @@ export default function Gallery() {
     setScrollTop(scrollRef.current.scrollTop);
     restorePending.current = false;
   }, [shown.length, viewport.width, savedView.scrollTop]);
+  useLayoutEffect(() => {
+    const root = scrollRef.current;
+    if (!root || restorePending.current || root.scrollTop === savedView.scrollTop) return;
+    root.scrollTop = savedView.scrollTop;
+    remoteScrollRef.current = root.scrollTop;
+    viewRef.current.scrollTop = root.scrollTop;
+    lastScrollTopRef.current = root.scrollTop;
+    setScrollTop(root.scrollTop);
+  }, [savedView.scrollTop]);
 
   // A link to a whole batch record opens its first image.
   const detail =
@@ -426,6 +437,8 @@ export default function Gallery() {
         onScroll={(event) => {
           const top = event.currentTarget.scrollTop;
           viewRef.current.scrollTop = top;
+          if (top === remoteScrollRef.current) remoteScrollRef.current = null;
+          else persistView();
           const prev = lastScrollTopRef.current;
           if (
             top === 0 ||

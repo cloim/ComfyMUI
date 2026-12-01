@@ -15,12 +15,11 @@ const firstJob: Job = {
   images: [{ filename: 'history-0.png', subfolder: '', type: 'output' }],
 };
 
-test.beforeEach(async ({ page }) => {
-  // Keep these navigation tests independent of saved settings and generation services.
-  await page.addInitScript(
-    (job) => localStorage.setItem('cm-jobs', JSON.stringify([job])),
-    firstJob,
-  );
+test.beforeEach(async ({ page, request }) => {
+  expect((await request.post('/api/state/reset')).ok()).toBe(true);
+  await request.post('/api/state', {
+    data: { values: { 'cm-jobs': [firstJob] }, revisions: { 'cm-jobs': 0 } },
+  });
   const deletedFiles = new Set<string>();
   await page.route('**/api/outputs/delete', (route) => {
     const files = route.request().postDataJSON().files as { filename: string }[];
@@ -28,18 +27,6 @@ test.beforeEach(async ({ page }) => {
     for (const filename of deleted) deletedFiles.add(filename);
     return route.fulfill({ json: { deleted, missing: [], failed: [] } });
   });
-  await page.route('**/api/state', (route) =>
-    route.fulfill({
-      json:
-        route.request().method() === 'GET'
-          ? {
-              entries: {
-                'cm-connection': { value: { base: '/comfy' }, updatedAt: 1 },
-              },
-            }
-          : { updatedAt: {} },
-    }),
-  );
   await page.route('**/api/gallery', (route) =>
     route.fulfill({
       json: {

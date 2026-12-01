@@ -28,11 +28,13 @@ test('저장된 시나리오 목록에서 시나리오를 열고 새로 만든�
 
   await list.getByRole('button', { name: '사무실에서 열기' }).click();
   await expect(page.getByLabel('시나리오 이름')).toHaveValue('사무실에서');
-  // The open scenario survives a reload; a new visit starts from the list.
+  // The open scenario is shared, including a fresh browser page.
   await page.reload();
   await expect(page.getByLabel('시나리오 이름')).toHaveValue('사무실에서');
   const fresh = await page.context().newPage();
   await fresh.goto('/scenario');
+  await expect(fresh.getByLabel('시나리오 이름')).toHaveValue('사무실에서');
+  await fresh.getByRole('button', { name: '시나리오 목록' }).click();
   await expect(fresh.getByRole('list', { name: '시나리오 목록' }).getByRole('button')).toHaveCount(
     2,
   );

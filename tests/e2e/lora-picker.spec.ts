@@ -1,3 +1,5 @@
+import { loadUiAudit } from './ui-audit';
+import { savedState } from './database';
 import { test, expect } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
 
@@ -30,8 +32,7 @@ test('LoRA image cards, responsive layout, search and duplicate prevention', asy
     dialog.getByRole('button', { name: 'Flux1.D/style.safetensors', exact: true }).getByRole('img'),
   ).toHaveCount(0);
 
-  const auditPath = 'file:///C:/Users/cloim/.agents/skills/balance/scripts/ui-audit.mjs';
-  const { auditDom } = await import(auditPath);
+  const { auditDom } = await loadUiAudit();
   const audits = [];
   for (const viewport of [
     { width: 1440, height: 900 },
@@ -63,7 +64,7 @@ test('LoRA image cards, responsive layout, search and duplicate prevention', asy
   ).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Flux1.D/soft.safetensors', exact: true }).click();
   await expect(dialog).toHaveCount(0);
-  const loras = await page.evaluate(() => JSON.parse(localStorage.getItem('cm-settings')!).loras);
+  const loras = await savedState(page, 'cm-settings').then((value) => value.loras);
   expect(loras).toEqual([{ name: 'Flux1.D/soft.safetensors', model: 0.8, clip: 0.8 }]);
   await page.getByRole('button', { name: '추가', exact: true }).click();
   await expect(

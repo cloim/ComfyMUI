@@ -1,3 +1,4 @@
+import { loadUiAudit } from './ui-audit';
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
@@ -102,8 +103,7 @@ test('새 아키텍처를 자동 표시하고 공식 그래프로 생성하며 �
   await page.reload();
   await expect(page.getByLabel('모델 계열', { exact: true })).toHaveValue(profile.id);
   await expect(page.getByLabel('Steps', { exact: true })).toHaveValue('8');
-  const auditPath = 'file:///C:/Users/cloim/.agents/skills/balance/scripts/ui-audit.mjs';
-  const { auditDom } = await import(auditPath);
+  const { auditDom } = await loadUiAudit();
   for (const width of [325, 390, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     const audit = (await page.evaluate(auditDom)) as { findings: { severity: string }[] };

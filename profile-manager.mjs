@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { profileStorage } from './profile-storage.mjs';
 import {
   choices,
   prepareAutomaticProfile,
@@ -267,13 +266,15 @@ export function importProfile(workflow, model, media, info) {
   return validateAuthoredProfile({ ...profile, id: `auto:custom_${randomUUID()}` }, info);
 }
 
-export function profileManager(file, getInfo) {
+export function profileManager(file, getInfo, database) {
   let data = { version: 1, automatic: {}, custom: {}, preferences: {} };
   let loadError = '';
   let serial = Promise.resolve();
-  const loaded = readFile(file, 'utf8')
-    .then((raw) => {
-      const saved = JSON.parse(raw);
+  const store = profileStorage(file, database);
+  const loaded = store
+    .load()
+    .then((saved) => {
+      if (!saved) return;
       if (saved.version !== 1 || !saved.automatic || !saved.custom || !saved.preferences)
         throw new Error('프로필 관리 파일 형식을 확인해 주세요');
       data = saved;
@@ -283,10 +284,7 @@ export function profileManager(file, getInfo) {
     });
   async function write(next) {
     if (loadError) throw new Error(loadError);
-    await mkdir(dirname(file), { recursive: true });
-    const temp = `${file}.${randomUUID()}.tmp`;
-    await writeFile(temp, JSON.stringify(next));
-    await rename(temp, file);
+    await store.save(next);
     data = next;
   }
   function mutate(change) {

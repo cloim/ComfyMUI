@@ -830,14 +830,6 @@ export function parseSettings(value: unknown): Generation {
   validateGeneration(s);
   return structuredClone(s);
 }
-export function readStored<T>(key: string, fallback: T): T {
-  try {
-    const v = localStorage.getItem(key);
-    return v ? JSON.parse(v) : fallback;
-  } catch {
-    return fallback;
-  }
-}
 export function downloadJson(filename: string, data: unknown) {
   const url = URL.createObjectURL(
     new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }),

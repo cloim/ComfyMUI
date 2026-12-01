@@ -1,3 +1,4 @@
+import { loadUiAudit } from './ui-audit';
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
@@ -86,8 +87,7 @@ test('새 H3 계열을 자동 표시하고 선택한 FL2VA와 Ref2VA로 영상�
     await expect(page.getByRole('link', { name: 'MP4 저장' })).toBeVisible({ timeout: 15000 });
     await expect(page.getByTestId('generate')).toBeEnabled();
   }
-  const auditPath = 'file:///C:/Users/cloim/.agents/skills/balance/scripts/ui-audit.mjs';
-  const { auditDom } = await import(auditPath);
+  const { auditDom } = await loadUiAudit();
   for (const width of [325, 390, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     const audit = (await page.evaluate(auditDom)) as { findings: { severity: string }[] };

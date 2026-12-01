@@ -1,3 +1,4 @@
+import { useDatabaseState } from '../db-state';
 import { useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
@@ -63,22 +64,6 @@ const pending = (job?: Job) =>
   Boolean(job && ['submitting', 'queued', 'running'].includes(job.status));
 
 const OPEN_SCENARIO_KEY = 'cm-scenario-open';
-function readOpenScenario() {
-  try {
-    return sessionStorage.getItem(OPEN_SCENARIO_KEY) || '';
-  } catch {
-    return '';
-  }
-}
-function writeOpenScenario(id: string) {
-  try {
-    if (id) sessionStorage.setItem(OPEN_SCENARIO_KEY, id);
-    else sessionStorage.removeItem(OPEN_SCENARIO_KEY);
-  } catch {
-    /* Private browsing can restrict session storage. */
-  }
-}
-
 export default function Scenario() {
   const {
     scenarios,
@@ -115,21 +100,15 @@ export default function Scenario() {
   }));
   const writePrompt = (input: Parameters<typeof convertScenarioPrompt>[2]) =>
     convertScenarioPrompt(connection.base, assistEncoder(info, textEncoder), input);
-  // The open scenario is kept for this browser tab, so a reload returns to it. Without one
-  // the saved scenarios are listed.
-  const [projectId, setProjectIdState] = useState(() => readOpenScenario());
-  const setProjectId = (id: string) => {
-    setProjectIdState(id);
-    writeOpenScenario(id);
-  };
-  const [sceneId, setSceneId] = useState('');
-  const [characterId, setCharacterId] = useState('');
-  // A new scenario starts with its common settings; one with scenes opens on its scenes.
-  const [tab, setTab] = useState<Tab>(() =>
+  const [projectId, setProjectId] = useDatabaseState(OPEN_SCENARIO_KEY, '');
+  const [sceneId, setSceneId] = useDatabaseState('cm-scenario-scene', '');
+  const [characterId, setCharacterId] = useDatabaseState('cm-scenario-character', '');
+  const [tab, setTab] = useDatabaseState<Tab>(
+    'cm-scenario-tab',
     scenarios.find((item) => item.id === projectId)?.scenes.length ? 'scenes' : 'settings',
   );
-  const [scope, setScope] = useState<Scope>('all');
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [scope, setScope] = useDatabaseState<Scope>('cm-scenario-scope', 'all');
+  const [drafts, setDrafts] = useDatabaseState<Record<string, string>>('cm-scenario-drafts', {});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [checked, setChecked] = useState('');
   const [preview, setPreview] = useState<SceneImage | null>(null);

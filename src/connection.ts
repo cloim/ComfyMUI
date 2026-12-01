@@ -1,13 +1,13 @@
 import { checkConnection, fetchInfo } from './api';
 import type { ObjectInfo } from './domain';
-import { idbGet, idbSet } from './storage';
+const schemas = new Map<string, ObjectInfo>();
 
 function valid(info: ObjectInfo | undefined | null): info is ObjectInfo {
   return !!info && Object.values(info).some((node) => node?.input);
 }
 
 // A cache never proves connectivity. Only a successful live queue response can
-// make a cached schema ready. A fresh schema always wins over a late IDB read.
+// make a cached schema ready. A fresh schema always wins over a late memory read.
 export function startConnection(
   base: string,
   handlers: { ready: (info: ObjectInfo) => void; error: (error: Error) => void },
@@ -15,7 +15,7 @@ export function startConnection(
 ) {
   const controller = new AbortController();
   const { signal } = controller;
-  const key = 'cm-info-cache:' + base;
+  const key = 'schema:' + base;
   let schema: ObjectInfo | undefined;
   let fresh = false;
   let reachable = false;
@@ -27,7 +27,7 @@ export function startConnection(
     reachable = true;
     publish();
   });
-  const cached = idbGet<ObjectInfo>(key).then((value) => {
+  const cached = Promise.resolve(schemas.get(key)).then((value) => {
     if (!fresh && valid(value)) {
       schema = value;
       publish();
@@ -38,7 +38,7 @@ export function startConnection(
     fresh = true;
     schema = value;
     publish();
-    if (!signal.aborted) void idbSet(key, value).catch(() => {});
+    if (!signal.aborted) schemas.set(key, value);
   });
   void health.catch((error) => {
     failed = true;
