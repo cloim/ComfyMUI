@@ -203,14 +203,9 @@ test('character LoRAs must match the base model family', async ({ page }) => {
   // Scenarios are shared through the server, so earlier tests may have left one.
   await page.getByRole('button', { name: '새 시나리오 만들기' }).click();
   const model = page.getByLabel('기본 모델', { exact: true });
-  const families = await model.locator('optgroup').evaluateAll((groups) =>
-    groups.map((group) => ({
-      label: group.getAttribute('label'),
-      first: group.querySelector('option')?.textContent,
-    })),
-  );
-  const other = families.find((group) => group.label !== 'Flux1.D' && group.label !== 'Qwen2.1');
-  await model.selectOption({ label: other!.first! });
+  // selectOption waits for the fixture model while the installed list loads.
+  const other = 'Krea2/krea2_turbo.safetensors';
+  await model.selectOption({ label: other });
   await page.getByRole('button', { name: '캐릭터 추가' }).click();
   await page.getByLabel('캐릭터 1 이름').fill('지수');
   // A LoRA of another family switches the base model to that family.
@@ -218,7 +213,7 @@ test('character LoRAs must match the base model family', async ({ page }) => {
   await expect(model.locator('option:checked')).toHaveText(/^Flux1\.D\//);
   await expect(page.getByText(/기본 모델을 Flux1\.D 계열의 .+\(으\)로 바꿨어요/)).toBeVisible();
   // Changing the base model afterwards leaves the LoRA unusable for new scenes.
-  await model.selectOption({ label: other!.first! });
+  await model.selectOption({ label: other });
   await expect(page.getByText(/새로 생성하는 씬에 쓸 수 없어요/)).toBeVisible();
   await page.getByRole('tab', { name: /씬 편집/ }).click();
   await page.getByRole('button', { name: '씬 추가', exact: true }).click();
