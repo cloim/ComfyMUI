@@ -1,0 +1,29 @@
+--- a/comfy/ops.py
++++ b/comfy/ops.py
+@@ -1132,5 +1132,5 @@
+ # Grouped-scale integer weights that run through the shared INT8 GEMM (comfy_kitchen
+ # AsymW4A8Int8Layout): format -> code width, which also fixes the packed weight width K*bits/8.
+-_GROUPED_INT8_FORMATS = {"asym_w4a8_int8": 4, "w6a8_int8": 6}
++_GROUPED_INT8_FORMATS = {"w3a8_int8": 3, "asym_w4a8_int8": 4, "w5a8_int8": 5, "w6a8_int8": 6}
+ 
+ 
+--- a/comfy/quant_ops.py
++++ b/comfy/quant_ops.py
+@@ -265,4 +265,8 @@
+ }
+ 
++# 3-bit (8-entry codebook, 3K/8-byte rows) and 5-bit (uniform, 5K/8-byte rows) widths of the same layout
++for _fmt in ("w3a8_int8", "w5a8_int8"):
++    QUANT_ALGOS[_fmt] = dict(QUANT_ALGOS["w6a8_int8"])
++
+ 
+ # ==============================================================================
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -23,5 +23,5 @@
+ av>=17.0.0
+ comfy-aimdo==0.6.0
+-comfy-kitchen==0.2.40
++comfy-kitchen==0.2.42
+ requests
+ simpleeval>=1.0.0

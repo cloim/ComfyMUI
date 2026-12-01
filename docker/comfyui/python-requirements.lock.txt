@@ -173,10 +173,8 @@ comfy-angle==0.1.0
     # via
     #   -c constraints-cu130.txt
     #   -r comfy-reqs.txt
-comfy-kitchen==0.2.40
-    # via
-    #   -c constraints-cu130.txt
-    #   -r comfy-reqs.txt
+comfy-kitchen==0.2.42
+    # via ComfyUI #17938 backport
 comfyui-embedded-docs==0.5.16
     # via
     #   -c constraints-cu130.txt

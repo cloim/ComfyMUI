@@ -27,9 +27,14 @@ RUN git clone --depth 1 --branch ${COMFYUI_VERSION} https://github.com/comfyanon
 
 WORKDIR /app/ComfyUI
 
+# Backport ComfyUI #17938 and its comfy-kitchen requirement to the pinned core.
+COPY docker/comfyui/w3a8-w5a8.patch /tmp/w3a8-w5a8.patch
+RUN git apply /tmp/w3a8-w5a8.patch && rm /tmp/w3a8-w5a8.patch
+
 # Install the locked Python environment for ComfyUI core and every custom node.
 # The lock was resolved for Linux/Python 3.11 with the original Windows .venv versions as constraints
-# (docker/comfyui/constraints-windows-venv.txt), including torch 2.9.1+cu130 as on the original install.
+# (docker/comfyui/constraints-windows-venv.txt). It retains torch 2.9.1+cu130 and uses the backport's
+# comfy-kitchen pin.
 # The base image's CUDA 12 wheels share directories (nvidia/cudnn, nvidia/nccl, ...) with the CUDA 13
 # wheels, so they are removed first; mixed files break cuDNN attention.
 # onnxruntime-gpu on PyPI targets CUDA 12, so the same version is taken from the official CUDA 13 feed.
