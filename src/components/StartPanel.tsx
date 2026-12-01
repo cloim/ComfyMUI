@@ -2,14 +2,14 @@ import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from
 import { ImagePlus, Sparkles, X } from 'lucide-react';
 import { useStudioSelector } from '../studio';
 import { assistEncoder } from '../assist';
-import { selectedEntry } from '../models';
+import { isVideoFamily, selectedEntry } from '../models';
+import { imageUrl } from '../api';
 import { IconButton, Modal, Section, Spinner } from './ui';
 import { flushServerWrites } from '../storage';
 import { useDatabaseState } from '../db-state';
 
 type Photo = { file: File; url: string; width: number; height: number };
 const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
-const PHOTO_KEY = 'cm-create-attachment';
 async function readPhoto(file: File): Promise<Photo> {
   if (!PHOTO_TYPES.includes(file.type) || file.size > 20 * 1024 * 1024)
     throw new Error('20MB 이하의 JPG, PNG 또는 WebP 사진을 넣어 주세요');
@@ -32,6 +32,8 @@ export function StartPanel() {
     familyAssignments,
     settings,
     setSettings,
+    createAttachment: attachment,
+    setCreateAttachment: setAttachment,
     setReferenceAttached,
     online,
     busy,
@@ -45,6 +47,8 @@ export function StartPanel() {
     familyAssignments: s.familyAssignments,
     settings: s.settings,
     setSettings: s.setSettings,
+    createAttachment: s.createAttachment,
+    setCreateAttachment: s.setCreateAttachment,
     setReferenceAttached: s.setReferenceAttached,
     online: s.online,
     busy: s.busy,
@@ -55,12 +59,6 @@ export function StartPanel() {
     textEncoder: s.textEncoder,
   }));
   const [idea, setIdea] = useDatabaseState('cm-create-idea', '');
-  const [attachment, setAttachment] = useDatabaseState<{
-    id: string;
-    name: string;
-    type: string;
-    lastModified: number;
-  } | null>(PHOTO_KEY, null);
   const [photo, setPhoto] = useState<Photo | null>(null);
   const [working, setWorking] = useState(false);
   const [preview, setPreview] = useState(false);
@@ -68,6 +66,11 @@ export function StartPanel() {
   const countValue = Number(countText);
   const count = Number.isFinite(countValue) ? Math.max(1, Math.round(countValue)) : 1;
   const architecture = settings.architecture;
+  const resultFrame =
+    isVideoFamily(architecture) && settings.firstFrame?.image.type === 'output'
+      ? settings.firstFrame
+      : undefined;
+  const photoSrc = resultFrame ? imageUrl(resultFrame.base, resultFrame.image) : photo?.url;
   useEffect(() => {
     setReferenceAttached(Boolean(photo));
     return () => setReferenceAttached(false);
@@ -76,8 +79,15 @@ export function StartPanel() {
   const abort = useRef<AbortController | null>(null);
   const photoRevision = useRef(0);
   useEffect(() => {
-    if (photo) setSettings((prev) => ({ ...prev, width: photo.width, height: photo.height }));
+    if (photo && !resultFrame)
+      setSettings((prev) => ({ ...prev, width: photo.width, height: photo.height }));
   }, [architecture]);
+  useEffect(() => {
+    if (resultFrame) {
+      photoRevision.current++;
+      setPhoto(null);
+    }
+  }, [resultFrame]);
   useEffect(() => {
     const revision = ++photoRevision.current;
     const controller = new AbortController();
@@ -104,11 +114,17 @@ export function StartPanel() {
       });
     return () => controller.abort();
   }, [attachment]);
-  useEffect(() => () => abort.current?.abort(), []);
+  useEffect(
+    () => () => {
+      photoRevision.current++;
+      abort.current?.abort();
+    },
+    [],
+  );
   useEffect(() => () => void (photo && URL.revokeObjectURL(photo.url)), [photo]);
 
   const encoder = assistEncoder(info, textEncoder);
-  const assist = Boolean(photo || idea.trim());
+  const assist = Boolean(idea.trim() || (resultFrame ? !settings.positive.trim() : photo));
   const entry = selectedEntry(settings, info, familyAssignments);
   const modelReady = Boolean(entry && entry.family === architecture);
   const ready =
@@ -129,6 +145,7 @@ export function StartPanel() {
       setPhoto(next);
       setSettings((prev) => ({
         ...prev,
+        ...(prev.firstFrame?.image.type === 'output' && { firstFrame: null }),
         width: next.width,
         height: next.height,
         referenceStrength: prev.referenceStrength ?? 0.65,
@@ -173,7 +190,7 @@ export function StartPanel() {
       }
       await writeWithAssist({
         idea: idea.trim(),
-        photo: photo ? { file: photo.file, width: photo.width, height: photo.height } : undefined,
+        photo: photo && !resultFrame ? photo : undefined,
         count,
         signal: controller.signal,
       });
@@ -207,7 +224,7 @@ export function StartPanel() {
         className={`flex flex-col gap-2.5 rounded-lg ${dragging ? 'outline-dashed outline-2 outline-offset-4 outline-olive' : ''}`}
       >
         <div className="flex items-start gap-2.5">
-          {photo ? (
+          {photoSrc ? (
             <div className="relative shrink-0">
               <button
                 type="button"
@@ -216,7 +233,7 @@ export function StartPanel() {
                 className="block rounded-lg focus-visible:outline-2 focus-visible:outline-olive"
               >
                 <img
-                  src={photo.url}
+                  src={photoSrc}
                   alt="넣은 사진"
                   className="h-[84px] w-[84px] rounded-lg bg-stone object-cover"
                 />
@@ -325,14 +342,14 @@ export function StartPanel() {
       </div>
       <Modal
         title="첨부한 사진"
-        open={preview && Boolean(photo)}
+        open={preview && Boolean(photoSrc)}
         onClose={() => setPreview(false)}
         size="xl"
         confirmOnEnter={false}
       >
-        {photo && (
+        {photoSrc && (
           <img
-            src={photo.url}
+            src={photoSrc}
             alt="첨부한 사진 확대"
             className="mx-auto max-h-[75dvh] w-full object-contain"
           />

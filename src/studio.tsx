@@ -106,6 +106,12 @@ function useStudioState() {
     DEFAULT_PROMPT_ASSEMBLE[0]?.id || '',
   );
   const [modelOrder, setModelOrder] = useDatabaseState<string[]>('cm-model-order', []);
+  const [createAttachment, setCreateAttachment] = useDatabaseState<{
+    id: string;
+    name: string;
+    type: string;
+    lastModified: number;
+  } | null>('cm-create-attachment', null);
   const [settings, setSettings] = useDatabaseState<Generation>(
     'cm-settings',
     {
@@ -748,7 +754,15 @@ function useStudioState() {
       notify('생성할 모델을 선택해 주세요');
       return false;
     }
-    const mode: AssistMode = !photo
+    const videoFrame =
+      !photo && isVideoFamily(entry.family) && start.firstFrame?.image.type === 'output'
+        ? start.firstFrame
+        : undefined;
+    if (videoFrame && videoFrame.base !== connection.base) {
+      notify('첫 프레임 이미지가 저장된 ComfyUI 서버에 연결하거나 다른 이미지를 선택해 주세요');
+      return false;
+    }
+    const mode: AssistMode = !photo && !videoFrame
       ? 'write'
       : isVideoFamily(entry.family)
         ? 'motion'
@@ -756,14 +770,14 @@ function useStudioState() {
           ? 'edit'
           : 'remake';
     const automatic = generationProfile(entry.family).automatic;
-    if (automatic && photo && !automatic.bindings.some((b) => b.key === 'photo')) {
+    if (automatic && (photo || videoFrame) && !automatic.bindings.some((b) => b.key === 'photo')) {
       notify('이 모델의 공식 템플릿은 사진을 해제하면 만들 수 있어요');
       return false;
     }
     try {
       const image = photo
         ? await uploadImage(connection.base, photo.file, 'assist', newId())
-        : undefined;
+        : videoFrame?.image;
       // Character LoRAs keep their trigger words in the prompt.
       let triggers: string[] = [];
       if (mode !== 'edit' && start.loras.length && entry.family === start.architecture) {
@@ -798,13 +812,13 @@ function useStudioState() {
         next.referenceStrength = start.referenceStrength ?? 0.65;
       delete next.editReferences;
       delete next.firstFrame;
-      delete next.identityImage;
-      if (!photo) next.identityLock = false;
+      if (!videoFrame) delete next.identityImage;
+      if (!photo && !videoFrame) next.identityLock = false;
       if ((mode === 'edit' || mode === 'remake') && image) next.editSource = image;
       else delete next.editSource;
       if (automatic && image && mode === 'remake') next.editSource = image;
-      if (mode === 'motion' && photo && image) {
-        next.firstFrame = { base: connection.base, image };
+      if (mode === 'motion' && image) {
+        next.firstFrame = videoFrame ?? { base: connection.base, image };
       }
       setSettings(next);
       const multiple = generationProfile(entry.family).multiple;
@@ -842,6 +856,7 @@ function useStudioState() {
     const size = fitVideoSize(source.width, source.height);
     // The clip starts from the image's own prompt; files without one keep the current prompt.
     const { positive, negative } = job.settings;
+    setCreateAttachment(null);
     setSettings((prev) => ({
       ...selectModel(prev, entry, info, familyAssignments),
       ...size,
@@ -1324,6 +1339,8 @@ function useStudioState() {
   return {
     settings,
     setSettings,
+    createAttachment,
+    setCreateAttachment,
     defaultPrompts,
     setDefaultPrompts,
     promptAssemble,

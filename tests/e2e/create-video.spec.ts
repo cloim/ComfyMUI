@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { savedState } from './database';
 
 test.beforeEach(async ({ request }) => {
   expect((await request.post('/api/state/reset')).ok()).toBe(true);
@@ -135,6 +136,7 @@ test('이미지 결과의 영상으로 만들기는 첫 프레임과 영상 계�
 
   await page.getByRole('button', { name: '첫 프레임 해제' }).click();
   await expect(page.getByAltText('첫 프레임 이미지')).toHaveCount(0);
+  await expect(page.getByAltText('넣은 사진')).toHaveCount(0);
 });
 
 test('영상 생성본은 기록에 표시되고 상세 보기, 필터와 삭제를 이미지와 같이 사용한다', async ({
@@ -174,7 +176,7 @@ test('영상 생성본은 기록에 표시되고 상세 보기, 필터와 삭제
   await expect(card).toHaveCount(0);
 });
 
-test('기록의 이미지에서 영상으로 만들기를 누르면 그 이미지의 프롬프트를 함께 넘긴다', async ({
+test('기록의 이미지에서 영상으로 만들기를 누르면 사진을 첨부하고 프롬프트를 함께 넘긴다', async ({
   page,
 }) => {
   await connect(page);
@@ -185,6 +187,15 @@ test('기록의 이미지에서 영상으로 만들기를 누르면 그 이미�
   await page.getByTestId('generate').click();
   await expect(page.getByText('생성 완료', { exact: true })).toBeVisible({ timeout: 15000 });
   await page.locator('#positive').fill('an unrelated prompt');
+  const oldPhoto = await page.evaluate(() => document.createElement('canvas').toDataURL());
+  await page.getByLabel('시작할 사진 선택').setInputFiles({
+    name: 'other.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(oldPhoto.split(',')[1], 'base64'),
+  });
+  await expect
+    .poll(() => savedState(page, 'cm-create-attachment'))
+    .toMatchObject({ name: 'other.png' });
 
   await page
     .getByRole('navigation', { name: '모바일 메뉴' })
@@ -203,7 +214,46 @@ test('기록의 이미지에서 영상으로 만들기를 누르면 그 이미�
   await expect(page).toHaveURL(/\/create$/);
   await expect(page.getByRole('combobox', { name: '모델 계열' })).toHaveValue('ltx2');
   await expect(page.locator('#positive')).toHaveValue('a lighthouse in morning fog');
-  await expect(page.getByAltText('첫 프레임 이미지')).toBeVisible();
+  const attachment = page.getByAltText('넣은 사진');
+  const firstFrame = page.getByAltText('첫 프레임 이미지');
+  await expect(firstFrame).toBeVisible();
+  const url = (await firstFrame.getAttribute('src'))!;
+  await expect(attachment).toHaveAttribute('src', url);
+  await expect
+    .poll(() => attachment.evaluate((img: HTMLImageElement) => img.naturalWidth))
+    .toBeGreaterThan(0);
+  await expect.poll(() => savedState(page, 'cm-create-attachment')).toBeNull();
+  await page.reload();
+  await expect(attachment).toHaveAttribute('src', url);
+  const expand = page.getByRole('button', { name: '첨부한 사진 크게 보기' });
+  await expand.press('Enter');
+  await expect(page.getByAltText('첨부한 사진 확대')).toHaveAttribute('src', url);
+  await page.keyboard.press('Escape');
+  await expect(expand).toBeFocused();
+
+  const strength = page.getByRole('spinbutton', { name: '첫 프레임 강도' });
+  await strength.fill('0.7');
+  await strength.blur();
+  await page.getByLabel('만들고 싶은 것').fill('안개가 걷히고 카메라가 등대로 다가가요');
+  const assist = page.waitForRequest(
+    (r) =>
+      r.url().endsWith('/prompt') && r.postDataJSON()?.prompt?.['3']?.class_type === 'TextGenerate',
+  );
+  const submitted = page.waitForRequest(
+    (r) =>
+      r.url().endsWith('/prompt') && r.postDataJSON()?.prompt?.['18']?.class_type === 'SaveVideo',
+  );
+  await page.getByTestId('generate').click();
+  const image = (await assist).postDataJSON().prompt['2'].inputs.image;
+  const filename = new URL(url, page.url()).searchParams.get('filename');
+  expect(image).toBe(`${filename} [output]`);
+  const workflow = (await submitted).postDataJSON().prompt;
+  expect(workflow['19'].inputs.image).toBe(image);
+  expect(workflow['21'].inputs.strength).toBe(0.7);
+  await expect(attachment).toHaveAttribute('src', url);
+  await page.getByRole('button', { name: '사진 빼기' }).click();
+  await expect(attachment).toHaveCount(0);
+  await expect(firstFrame).toHaveCount(0);
 });
 
 test('업스케일한 이미지로 영상을 만들면 업스케일 전 원본 크기를 쓴다', async ({ page }) => {
