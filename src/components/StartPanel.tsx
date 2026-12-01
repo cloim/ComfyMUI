@@ -5,10 +5,12 @@ import { assistEncoder } from '../assist';
 import { selectedEntry } from '../models';
 import { IconButton, Modal, Section, Spinner } from './ui';
 import { idbGet, idbSet } from '../storage';
+import { readStored } from '../domain';
 
 type Photo = { file: File; url: string; width: number; height: number };
 const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 const PHOTO_KEY = 'cm-create-attachment';
+const IDEA_KEY = 'cm-create-idea';
 async function readPhoto(file: File): Promise<Photo> {
   if (!PHOTO_TYPES.includes(file.type) || file.size > 20 * 1024 * 1024)
     throw new Error('20MB 이하의 JPG, PNG 또는 WebP 사진을 넣어 주세요');
@@ -53,7 +55,10 @@ export function StartPanel() {
     notify: s.notify,
     textEncoder: s.textEncoder,
   }));
-  const [idea, setIdea] = useState('');
+  const [idea, setIdea] = useState(() => {
+    const saved = readStored<unknown>(IDEA_KEY, '');
+    return typeof saved === 'string' ? saved : '';
+  });
   const [photo, setPhoto] = useState<Photo | null>(null);
   const [working, setWorking] = useState(false);
   const [preview, setPreview] = useState(false);
@@ -234,7 +239,15 @@ export function StartPanel() {
             <span className="sr-only">만들고 싶은 것</span>
             <textarea
               value={idea}
-              onChange={(e) => setIdea(e.target.value)}
+              onChange={(e) => {
+                const value = e.currentTarget.value;
+                setIdea(value);
+                try {
+                  localStorage.setItem(IDEA_KEY, JSON.stringify(value));
+                } catch {
+                  // Keep editing available when browser storage is unavailable.
+                }
+              }}
               onPaste={onPaste}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {

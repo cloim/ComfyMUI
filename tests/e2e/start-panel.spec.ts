@@ -56,6 +56,21 @@ const helperRequest = (page: Page) =>
       r.postDataJSON()?.prompt?.['3']?.class_type === 'TextGenerate',
   );
 
+test('만들고 싶은 내용은 새로고침과 화면 이동 후에도 유지하고 비운 값도 저장한다', async ({ page }) => {
+  await connect(page);
+  const idea = page.getByLabel('만들고 싶은 것');
+  const draft = '맑은 항구의 고요한 풍경\n따뜻한 햇살과 잔잔한 파도';
+  await idea.fill(draft);
+  await page.reload();
+  await expect(idea).toHaveValue(draft);
+  await page.goto('/gallery');
+  await page.goto('/create');
+  await expect(idea).toHaveValue(draft);
+  await idea.fill('');
+  await page.reload();
+  await expect(idea).toHaveValue('');
+});
+
 test('첨부 사진의 크기와 참조 강도를 설정하고 새로고침 후 사진을 복원한다', async ({ page }) => {
   await connect(page);
   await page
