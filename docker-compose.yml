@@ -10,7 +10,7 @@ services:
       - "127.0.0.1:${COMFY_PORT:-8188}:8188"
     environment:
       - COMFY_PORT=8188
-      - COMFY_EXTRA_ARGS=${COMFY_EXTRA_ARGS:---lowvram --reserve-vram 1 --preview-method auto}
+      - COMFY_EXTRA_ARGS=${COMFY_EXTRA_ARGS:---reserve-vram 1 --preview-method auto --disable-dynamic-vram --disable-pinned-memory --disable-async-offload}
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
     volumes:

@@ -72,7 +72,9 @@ cp .env.example .env
 - `HOST_MODELS_DIR`: 기존 로컬 Windows 모델 폴더 경로 (기본값: `E:/Models`)
 - `COMFY_PORT`: 호스트 ComfyUI 포트 (기본값: `8188`)
 - `PORT`: 호스트 ComfyMUI 앱 포트 (기본값: `8189`)
-- `COMFY_EXTRA_ARGS`: ComfyUI 시작 추가 옵션 (기본값: `--lowvram --reserve-vram 1`)
+- `COMFY_EXTRA_ARGS`: ComfyUI 시작 추가 옵션 (기본값: `--reserve-vram 1 --preview-method auto --disable-dynamic-vram --disable-pinned-memory --disable-async-offload`). 8GB GPU에서 H3의 동적 VRAM 로딩과 메모리 전송 오류를 피하도록 일반 가중치 오프로딩을 사용합니다. `--lowvram`은 동적 VRAM을 끈 경우 텍스트 인코더를 CPU로 보내므로 기본값에서 제외합니다.
+
+기존 `.env`가 있으면 `COMFY_EXTRA_ARGS`를 직접 갱신해야 합니다. 생성 대기열이 비어 있을 때 `docker compose up -d --no-deps comfyui`로 생성 서버에 적용합니다. 동적 VRAM을 사용할 때보다 생성 속도가 느려질 수 있습니다. 첨부 이미지의 원본 크기로 긴 H3 영상을 생성하면 공유 GPU 메모리를 사용하면서 처리 시간이 크게 늘어날 수 있으므로, 상세 설정의 크기와 영상 길이로 부하를 조절합니다.
 
 #### 2. 데이터 이전 (비파괴적)
 

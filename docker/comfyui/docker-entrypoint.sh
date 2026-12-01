@@ -54,7 +54,7 @@ if [ ! -e /data/models-view/configs ]; then ln -s /app/ComfyUI/models/configs /d
 
 # Port and arguments
 PORT="${COMFY_PORT:-8188}"
-EXTRA_ARGS="${COMFY_EXTRA_ARGS:---lowvram --reserve-vram 1 --preview-method auto}"
+EXTRA_ARGS="${COMFY_EXTRA_ARGS:---reserve-vram 1 --preview-method auto --disable-dynamic-vram --disable-pinned-memory --disable-async-offload}"
 
 echo "[ComfyUI Entrypoint] Starting ComfyUI on port ${PORT} with args: ${EXTRA_ARGS}"
 
