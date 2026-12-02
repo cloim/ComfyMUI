@@ -839,6 +839,38 @@ function useStudioState() {
     }
   }
 
+  // The create button's work (writing the prompt, then sending the generation) belongs to
+  // the app, not to the create screen, so moving to another screen does not cancel it.
+  // Only "준비 취소" stops it.
+  const [preparing, setPreparing] = useState(false);
+  const prepareAbort = useRef<AbortController | null>(null);
+  async function startCreate({
+    assist,
+    idea,
+    photo,
+    count = 1,
+  }: {
+    assist: boolean;
+    idea: string;
+    photo?: { file: File; width: number; height: number };
+    count?: number;
+  }) {
+    if (prepareAbort.current) return false;
+    const controller = new AbortController();
+    prepareAbort.current = controller;
+    setPreparing(true);
+    try {
+      if (!assist) return count > 1 ? (await enqueueBatch(count), true) : await generate();
+      return await writeWithAssist({ idea, photo, count, signal: controller.signal });
+    } finally {
+      if (prepareAbort.current === controller) prepareAbort.current = null;
+      setPreparing(false);
+    }
+  }
+  function cancelPreparing() {
+    prepareAbort.current?.abort();
+  }
+
   // Starts a video from a generated image with an installed video model.
   function startVideoFrom(job: Job) {
     const image = job.images[0];
@@ -1381,6 +1413,9 @@ function useStudioState() {
     generate,
     uploadFirstFrame,
     writeWithAssist,
+    startCreate,
+    preparing,
+    cancelPreparing,
     startVideoFrom,
     checkSubmission,
     busy,

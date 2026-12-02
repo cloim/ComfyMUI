@@ -37,9 +37,9 @@ export function StartPanel() {
     setReferenceAttached,
     online,
     busy,
-    generate,
-    enqueueBatch,
-    writeWithAssist,
+    startCreate,
+    working,
+    cancelPreparing,
     notify,
     textEncoder,
   } = useStudioSelector((s) => ({
@@ -52,15 +52,14 @@ export function StartPanel() {
     setReferenceAttached: s.setReferenceAttached,
     online: s.online,
     busy: s.busy,
-    generate: s.generate,
-    enqueueBatch: s.enqueueBatch,
-    writeWithAssist: s.writeWithAssist,
+    startCreate: s.startCreate,
+    working: s.preparing,
+    cancelPreparing: s.cancelPreparing,
     notify: s.notify,
     textEncoder: s.textEncoder,
   }));
   const [idea, setIdea] = useDatabaseState('cm-create-idea', '');
   const [photo, setPhoto] = useState<Photo | null>(null);
-  const [working, setWorking] = useState(false);
   const [preview, setPreview] = useState(false);
   const [countText, setCountText] = useDatabaseState('cm-create-count', '1');
   const countValue = Number(countText);
@@ -76,7 +75,6 @@ export function StartPanel() {
     return () => setReferenceAttached(false);
   }, [photo, setReferenceAttached]);
   const [dragging, setDragging] = useState(false);
-  const abort = useRef<AbortController | null>(null);
   const photoRevision = useRef(0);
   useEffect(() => {
     if (photo && !resultFrame)
@@ -117,7 +115,6 @@ export function StartPanel() {
   useEffect(
     () => () => {
       photoRevision.current++;
-      abort.current?.abort();
     },
     [],
   );
@@ -175,28 +172,15 @@ export function StartPanel() {
     setAttachment(null);
     void flushServerWrites();
   }
+  // The app runs the work, so leaving this screen does not cancel it.
   async function run() {
     if (!ready || working) return;
-    abort.current?.abort();
-    const controller = new AbortController();
-    abort.current = controller;
-    setWorking(true);
-    try {
-      if (!assist) {
-        if (count > 1) await enqueueBatch(count);
-        else await generate();
-        return;
-      }
-      await writeWithAssist({
-        idea: idea.trim(),
-        photo: photo && !resultFrame ? photo : undefined,
-        count,
-        signal: controller.signal,
-      });
-    } finally {
-      if (abort.current === controller) abort.current = null;
-      setWorking(false);
-    }
+    await startCreate({
+      assist,
+      idea: idea.trim(),
+      photo: photo && !resultFrame ? photo : undefined,
+      count,
+    });
   }
   function onPaste(e: ClipboardEvent) {
     const file = Array.from(e.clipboardData.files).find((f) => PHOTO_TYPES.includes(f.type));
@@ -292,7 +276,7 @@ export function StartPanel() {
               type="button"
               className="btn-secondary"
               onClick={() => {
-                abort.current?.abort();
+                cancelPreparing();
                 notify('생성 준비를 취소하고 있어요');
               }}
             >

@@ -221,6 +221,39 @@ test('글로 적은 아이디어를 모델 프롬프트로 바꿔 프롬프트 �
   expect(errors).toEqual([]);
 });
 
+test('프롬프트를 쓰는 동안 다른 화면으로 가도 취소하지 않고 생성까지 보낸다', async ({ page }) => {
+  await connect(page);
+  await page.getByLabel('만들고 싶은 것').fill('새벽 항구의 고요한 풍경');
+  // Hold the prompt helper until the create screen is gone.
+  let left!: () => void;
+  const away = new Promise<void>((resolve) => (left = resolve));
+  await page.route('**/prompt', async (route) => {
+    if (route.request().postDataJSON()?.prompt?.['3']?.class_type === 'ComfyMUIGPUTextGenerate')
+      await away;
+    await route.continue();
+  });
+  const cancels: string[] = [];
+  page.on('request', (r) => {
+    if (/\/cancel$|\/interrupt$/.test(r.url())) cancels.push(r.url());
+  });
+  const generated = page.waitForRequest(
+    (r) => r.url().endsWith('/prompt') && Boolean(r.postDataJSON()?.prompt?.['7']),
+  );
+  await page.getByRole('button', { name: '만들기', exact: true }).click();
+  await expect(page.getByText('프롬프트를 쓰고 생성 요청을 보내고 있어요')).toBeVisible();
+  await page.getByRole('link', { name: '기록' }).first().click();
+  await expect(page).toHaveURL(/\/gallery/);
+  left();
+  const graph = (await generated).postDataJSON().prompt;
+  expect(JSON.stringify(graph)).toContain('A detailed mock prompt about a quiet harbor at dawn.');
+  expect(cancels).toEqual([]);
+  await page.getByRole('link', { name: '만들기' }).first().click();
+  await expect(page.locator('#positive')).toHaveValue(
+    'A detailed mock prompt about a quiet harbor at dawn.',
+  );
+  await expect(page.getByTestId('generate')).toBeEnabled();
+});
+
 test('Qwen 2.1을 선택한 상태에서 첨부한 사진을 편집 원본으로 생성한다', async ({ page }) => {
   await connect(page);
   await page
