@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { buildWorkflow, defaults, validateAgainstServer, type ObjectInfo } from '../src/domain';
+import {
+  buildWorkflow,
+  defaults,
+  migrateGenerationSettings,
+  validateAgainstServer,
+  type ObjectInfo,
+} from '../src/domain';
 import {
   catalog,
   compatibleAssets,
@@ -9,7 +15,7 @@ import {
   unrecognizedModels,
   validateSelection,
 } from '../src/models';
-import { h3Frames, fitH3Size } from '../src/h3';
+import { h3Frames, fitH3Size, fitH3ErosTurboSize } from '../src/h3';
 import { inferFamilyFromModelItem } from '../src/model-manager';
 import { inferFamilyFromLoraItem } from '../src/lora-manager';
 
@@ -52,6 +58,56 @@ describe('registered MiniMax H3 generation profile', () => {
     expect(compatibleAssets(info, 'vae', 'minimax_h3')).not.toContain(s.audioVae);
     expect(() => validateSelection(s, info)).not.toThrow();
     expect(() => validateSelection({ ...s, audioVae: s.vae }, info)).toThrow('VAE');
+  });
+
+  it('applies the Eros Max Turbo profile on a model change and fits a legacy Turbo canvas', () => {
+    const ref = catalog(info).find((entry) => entry.name.includes('ref2va'))!;
+    const name = 'MiniMax H3/10Eros_Max_8stepTurbo_v1.0_ref2va_w3_Micro.safetensors';
+    const turbo = { ...ref, name, id: `${ref.loader}:${name}` };
+    const oldSettings = { ...selected(true), width: 896, height: 1152, seconds: 10 };
+    const next = selectModel(oldSettings, turbo, info);
+    expect(next).toMatchObject({
+      width: 864,
+      height: 480,
+      seconds: 5,
+      steps: 8,
+      sampler: 'euler',
+      scheduler: 'simple',
+      cfg: 1,
+    });
+    const migrated = selectModel(
+      { ...oldSettings, model: name, modelDefaultsVersion: undefined },
+      turbo,
+      info,
+    );
+    expect(migrated).toMatchObject({ width: 672, height: 864, seconds: 10, steps: 8 });
+    const graph = buildWorkflow(migrated);
+    expect(graph['5'].inputs).toMatchObject({ width: 672, height: 864, length: 243 });
+    expect(graph['8'].inputs).toMatchObject({ sampler_name: 'euler' });
+    expect(graph['9'].inputs).toMatchObject({ steps: 8, scheduler: 'simple' });
+    expect(selectModel(next, ref, info)).toMatchObject({ steps: 20, sampler: 'res_multistep' });
+
+    const custom = {
+      ...next,
+      width: 896,
+      height: 1152,
+      steps: 6,
+      sampler: 'er_sde',
+      scheduler: 'sgm_uniform',
+    };
+    expect(selectModel(custom, turbo, info)).toEqual(custom);
+    expect(migrateGenerationSettings(custom)).toEqual(custom);
+    const manual = { ...custom, steps: 20, sampler: 'res_multistep', scheduler: 'simple' };
+    expect(selectModel(manual, turbo, info)).toEqual(manual);
+  });
+
+  it('keeps standard Eros Max Turbo sizes within the pixel budget after rounding', () => {
+    expect(fitH3ErosTurboSize(1344, 768)).toEqual({ width: 1024, height: 576 });
+    expect(fitH3ErosTurboSize(768, 1344)).toEqual({ width: 576, height: 1024 });
+    const fitted = fitH3ErosTurboSize(960, 1200);
+    expect(fitted.width * fitted.height).toBeLessThanOrEqual(768 * 768);
+    expect(fitted.width % 32).toBe(0);
+    expect(fitted.height % 32).toBe(0);
   });
 
   it.each([false, true])(

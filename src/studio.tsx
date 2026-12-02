@@ -49,6 +49,7 @@ import {
 } from './api';
 import { startConnection } from './connection';
 import { fitVideoSize, videoOptions } from './ltx';
+import { fitH3ErosTurboSize, isH3ErosTurbo } from './h3';
 import { generationProfile, replaceAutomaticProfiles } from './generation-profiles';
 import type { AutomaticProfileStatus } from './automatic-profile';
 import {
@@ -853,7 +854,8 @@ function useStudioState() {
     }
     // The clip keeps the image size; an upscaled image uses the size it was made at.
     const source = baseSettings(job.settings);
-    const size = fitVideoSize(source.width, source.height);
+    const fit = isH3ErosTurbo(entry.family, entry.name) ? fitH3ErosTurboSize : fitVideoSize;
+    const size = fit(source.width, source.height);
     // The clip starts from the image's own prompt; files without one keep the current prompt.
     const { positive, negative } = job.settings;
     setCreateAttachment(null);

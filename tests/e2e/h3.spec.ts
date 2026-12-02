@@ -6,8 +6,9 @@ import { gunzipSync } from 'node:zlib';
 const h3 = JSON.parse(
   readFileSync(new URL('../fixtures/h3-object-info.json', import.meta.url), 'utf8'),
 );
+const erosTurbo = 'MiniMax H3/10Eros_Max_8stepTurbo_v1.0_ref2va_w3_Micro.safetensors';
 
-async function connect(page: Page, missingNode = false) {
+async function connect(page: Page, missingNode = false, withErosTurbo = false) {
   await page.route('**/comfy/object_info*', async (route) => {
     const response = await route.fetch();
     const body = await response.body();
@@ -31,6 +32,7 @@ async function connect(page: Page, missingNode = false) {
             existing[0] = [...new Set([...existing[0], ...choices])];
         }
     }
+    if (withErosTurbo) info.UNETLoader.input.required.unet_name[0].push(erosTurbo);
     if (missingNode) delete info.MiniMaxH3ImageToVideo;
     await route.fulfill({ json: info });
   });
@@ -96,6 +98,23 @@ test('새 H3 계열을 자동 표시하고 선택한 FL2VA와 Ref2VA로 영상�
     await page.screenshot({ path: `docs/h3-${width}.png` });
   }
   expect(errors).toEqual([]);
+});
+
+test('Eros Max Turbo는 8스텝과 낮은 부하의 세로 프리셋으로 영상을 요청한다', async ({ page }) => {
+  await connect(page, false, true);
+  await page.getByLabel('모델', { exact: true }).selectOption(`UNETLoader:${erosTurbo}`);
+  await expect(page.getByLabel('Steps', { exact: true })).toHaveValue('8');
+  await expect(page.getByLabel('Sampler', { exact: true })).toHaveValue('euler');
+  await page.getByLabel('비율', { exact: true }).selectOption('576x1024');
+  await page.getByLabel('만들고 싶은 것').fill('호수 위를 움직이는 종이배');
+  const submitted = page.waitForRequest(
+    (r) => r.url().endsWith('/prompt') && r.postDataJSON()?.prompt?.['18']?.class_type === 'SaveVideo',
+  );
+  await page.getByTestId('generate').click();
+  const graph = (await submitted).postDataJSON().prompt;
+  expect(graph['5'].inputs).toMatchObject({ width: 576, height: 1024 });
+  expect(graph['9'].inputs).toMatchObject({ scheduler: 'simple', steps: 8 });
+  await expect(page.getByRole('link', { name: 'MP4 저장' })).toBeVisible();
 });
 
 test('서버에 H3 생성 노드가 없으면 요청을 보내기 전에 필요한 노드를 알려준다', async ({ page }) => {

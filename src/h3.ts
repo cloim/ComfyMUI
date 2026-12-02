@@ -8,14 +8,27 @@ export function h3Frames(seconds: number) {
   return frames + ((5 - (frames % 17) + 17) % 17);
 }
 
-export function fitH3Size(width: number, height: number) {
+export function fitH3Size(width: number, height: number, pixels = 1344 * 768) {
   const scale = Math.min(
     1,
     1920 / Math.max(width, height),
-    Math.sqrt((1344 * 768) / (width * height)),
+    Math.sqrt(pixels / (width * height)),
   );
   const fit = (size: number) => Math.max(256, Math.round((size * scale) / 32) * 32);
   return { width: fit(width), height: fit(height) };
+}
+
+export function isH3ErosTurbo(family: string, model: string) {
+  return family === 'minimax_h3' && /(?:^|[\\/])10eros_max_8stepturbo_v1\.0[_-]/i.test(model);
+}
+
+export function fitH3ErosTurboSize(width: number, height: number) {
+  const pixels = 768 * 768;
+  const { width: w, height: h } = fitH3Size(width, height, pixels);
+  if (w * h <= pixels) return { width: w, height: h };
+  return w >= h
+    ? { width: Math.floor(pixels / (h * 32)) * 32, height: h }
+    : { width: w, height: Math.floor(pixels / (w * 32)) * 32 };
 }
 
 export function validateH3(s: Generation) {

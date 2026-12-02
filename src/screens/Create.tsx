@@ -42,6 +42,7 @@ import { LoraPicker } from '../components/LoraPicker';
 import { compatibleAssets, isVideoFamily, families, qualityProfileForModel } from '../models';
 import { imageUrl } from '../api';
 import { videoOptions } from '../ltx';
+import { fitH3ErosTurboSize, isH3ErosTurbo } from '../h3';
 import { generationProfile } from '../generation-profiles';
 
 const POSITIVE_HEIGHT_KEY = 'cm-prompt-height';
@@ -126,7 +127,12 @@ export default function Create() {
       profile.automatic.bindings.some((b) => b.key === 'photo') &&
       profile.automatic.bindings.some((b) => b.key === 'denoise');
   const ratios = video
-    ? profile.videoControls!.sizes
+    ? isH3ErosTurbo(s.architecture, s.model)
+      ? profile.videoControls!.sizes.map((preset) => {
+          const { width, height } = fitH3ErosTurboSize(preset.w, preset.h);
+          return { ...preset, w: width, h: height };
+        })
+      : profile.videoControls!.sizes
     : [
         { name: '정사각', ratio: '1:1', w: 1024, h: 1024 },
         { name: '세로', ratio: '3:4', w: 768, h: 1024 },

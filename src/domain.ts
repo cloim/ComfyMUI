@@ -61,6 +61,8 @@ export type Generation = {
   audio?: boolean;
   frameStrength?: number;
   referenceStrength?: number;
+  // Distinguishes old family defaults from deliberate edits to the Eros Max Turbo preset.
+  h3ErosTurboPreset?: 1;
   // The first frame lives on the ComfyUI server that stored or received it.
   firstFrame?: { base: string; image: ImageRef } | null;
   // Person lock pins a reference (the first frame unless identityImage is set) to later frames.
@@ -222,7 +224,7 @@ export function migrateGenerationSettings(settings: Generation): Generation {
   if (
     !next.modelDefaultsVersion &&
     !next.architecture.startsWith('auto:') &&
-    isArtifactProneSampler(next.sampler)
+    isArtifactProneSampler(next.sampler, next.architecture, next.model)
   ) {
     const prof = families.find((f) => f.id === next.architecture);
     next = {

@@ -1,5 +1,6 @@
 import type { Generation, ObjectInfo } from './domain';
 import type { AutomaticProfile } from './automatic-profile';
+import { fitH3ErosTurboSize, isH3ErosTurbo } from './h3';
 
 // Generation profiles discover installed models and select their native workflow.
 // `folder` is the family's folder under diffusion_models.
@@ -10,6 +11,7 @@ import {
   qualityProfiles,
   type ModelFamily,
   type QualityIssue,
+  type QualityRecommendation,
   profilePreferences,
 } from './generation-profiles';
 export type { ModelFamily, QualityRecommendation, QualityIssue } from './generation-profiles';
@@ -49,9 +51,10 @@ export const INCOMPATIBLE_SDE_SAMPLERS = [
   'dpm_fast',
 ];
 
-export function isArtifactProneSampler(sampler: string): boolean {
+export function isArtifactProneSampler(sampler: string, family = '', model = ''): boolean {
   if (!sampler) return false;
   const s = sampler.toLowerCase();
+  if (s === 'er_sde' && isH3ErosTurbo(family, model)) return false;
   return (
     INCOMPATIBLE_SDE_SAMPLERS.some((bad) => s === bad || s.includes(bad)) || s.endsWith('_sde')
   );
@@ -61,13 +64,26 @@ export function isArtifactProneSampler(sampler: string): boolean {
 export function isTurboModel(family: string, model: string) {
   return family === 'qwen21' && /turbo|lightning/i.test(model);
 }
+const h3ErosTurboQuality: QualityRecommendation = {
+  sampler: 'euler',
+  scheduler: 'simple',
+  steps: 8,
+  cfg: 1,
+  badge: 'Eros Max 8스텝 Turbo',
+  reason: '모델 배포자의 권장값인 Euler와 Simple로 8스텝을 실행해요',
+};
+
 export function qualityProfileForModel(
   family: ModelFamily,
   model = '',
   loader = 'CheckpointLoaderSimple',
 ) {
   const base = qualityProfiles[family] || qualityProfiles.flux;
-  const recommended = isTurboModel(family, model) ? { ...base, steps: 8, cfg: 1 } : base;
+  const recommended = isH3ErosTurbo(family, model)
+    ? h3ErosTurboQuality
+    : isTurboModel(family, model)
+      ? { ...base, steps: 8, cfg: 1 }
+      : base;
   return {
     ...recommended,
     ...profilePreferences[modelProfileId({ family, name: model, loader })]?.defaults,
@@ -75,6 +91,10 @@ export function qualityProfileForModel(
 }
 
 export function modelDefaults(family: string, model: string) {
+  if (isH3ErosTurbo(family, model)) {
+    const { steps, cfg } = h3ErosTurboQuality;
+    return { steps, cfg };
+  }
   if (isTurboModel(family, model)) return { steps: 8, cfg: 1 };
   const profile = families.find((f) => f.id === family) || families[0];
   return { steps: profile.steps, cfg: profile.cfg };
@@ -84,7 +104,7 @@ export function checkQualityIssues(s: Generation): QualityIssue[] {
   const issues: QualityIssue[] = [];
   const prof = qualityProfileForModel(s.architecture, s.model, s.modelLoader);
 
-  if (isArtifactProneSampler(s.sampler)) {
+  if (isArtifactProneSampler(s.sampler, s.architecture, s.model)) {
     issues.push({
       id: 'sde-artifact',
       title: '피부 비늘 아티팩트 위험',
@@ -213,6 +233,9 @@ export function modelProfileDefaults(entry: ModelEntry): AutomaticProfile['defau
   );
   return {
     ...base,
+    ...(isH3ErosTurbo(entry.family, entry.name)
+      ? fitH3ErosTurboSize(base.width, base.height)
+      : {}),
     steps,
     cfg,
     sampler,
@@ -478,6 +501,15 @@ export function selectModel(
   const clips = compatibleAssets(info, 'clip', entry.family, assignments),
     vaes = compatibleAssets(info, 'vae', entry.family, assignments),
     audios = compatibleAssets(info, 'audio', entry.family, assignments);
+  const h3Turbo = isH3ErosTurbo(entry.family, entry.name);
+  const legacyH3Turbo =
+    h3Turbo &&
+    !changedModel &&
+    !s.modelDefaultsVersion &&
+    !s.h3ErosTurboPreset &&
+    s.steps === 20 &&
+    s.sampler === 'res_multistep' &&
+    s.scheduler === 'simple';
   const modelPref = profilePreferences[modelProfileId(entry)]?.defaults;
   const prof = modelProfileDefaults(entry);
   const familyPref = profilePreferences[entry.family]?.defaults;
@@ -494,10 +526,16 @@ export function selectModel(
   ) {
     [prof.width, prof.height] = [prof.height, prof.width];
   }
+  if (legacyH3Turbo) {
+    const { width, height } = fitH3ErosTurboSize(s.width, s.height);
+    if (modelPref?.width === undefined) prof.width = width;
+    if (modelPref?.height === undefined) prof.height = height;
+    if (modelPref?.seconds === undefined) prof.seconds = s.seconds ?? prof.seconds;
+  }
   return {
     ...s,
     automaticProfile: undefined,
-    ...(changedModel ? prof : {}),
+    ...(changedModel || legacyH3Turbo ? prof : {}),
     modelDefaultsVersion: 1,
     ...(!same && entry.family === 'minimax_h3'
       ? {
@@ -509,6 +547,7 @@ export function selectModel(
     architecture: entry.family,
     model: entry.name,
     modelLoader: entry.loader,
+    h3ErosTurboPreset: h3Turbo ? 1 : undefined,
     loras: same
       ? s.loras.filter((l) =>
           compatibleAssets(info, 'lora', entry.family, assignments).includes(l.name),
@@ -537,7 +576,10 @@ export function selectModel(
         ? s.audioVae
         : audios[0] || ''
       : '',
-    ...(!s.modelDefaultsVersion && !changedModel && isArtifactProneSampler(s.sampler)
+    ...(!s.modelDefaultsVersion &&
+    !changedModel &&
+    !legacyH3Turbo &&
+    isArtifactProneSampler(s.sampler, entry.family, entry.name)
       ? {
           steps: prof.steps,
           cfg: prof.cfg,
