@@ -13,7 +13,8 @@ import { automaticProfileService } from './auto-profiles.mjs';
 
 const app = express();
 const upstream = process.env.COMFY_URL || 'http://127.0.0.1:8188';
-const stateDb = openStateDb(process.env.STATE_DB || resolve('data/comfymui.db'));
+const statePath = process.env.STATE_DB || resolve('data/comfymui.db');
+const stateDb = openStateDb(statePath);
 const thumbCacheDir = resolve(process.env.THUMB_CACHE_DIR || '.cache/thumbnails');
 mkdirSync(thumbCacheDir, { recursive: true });
 
@@ -272,6 +273,7 @@ app.use('/comfy', proxy);
 if (process.env.STATE_TEST_RESET === '1' && process.env.STATE_TEST_SOURCE === '1') {
   const { createServer } = await import('vite');
   const vite = await createServer({
+    cacheDir: join(dirname(statePath), 'vite'),
     server: { middlewareMode: true, hmr: false, watch: null },
     appType: 'custom',
   });

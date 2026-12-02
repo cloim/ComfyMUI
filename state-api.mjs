@@ -17,6 +17,16 @@ export function sameStateOrigin(req) {
   }
 }
 
+export function stateApiMiddleware(api) {
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(api);
+  return (req, res, next) => {
+    if (!/^\/api\/(?:state|attachments)(?:[/?]|$)/i.test(req.url || '')) return next();
+    app(req, res);
+  };
+}
+
 export function stateApi(db, { upstream, sameOrigin, testReset = false }) {
   const router = express.Router();
   const clients = new Set();

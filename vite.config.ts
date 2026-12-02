@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve, join, dirname } from 'node:path';
 import { openStateDb } from './state-db.mjs';
-import { stateApi, sameStateOrigin } from './state-api.mjs';
+import { stateApi, sameStateOrigin, stateApiMiddleware } from './state-api.mjs';
 import { objectInfoMiddleware } from './object-info.mjs';
 import { automaticProfileService } from './auto-profiles.mjs';
 export default defineConfig({
@@ -21,7 +21,7 @@ export default defineConfig({
           const db = openStateDb(process.env.STATE_DB || resolve('data/comfymui.db'));
           database = db;
           const api = stateApi(db, { upstream, sameOrigin: sameStateOrigin });
-          server.middlewares.use(api);
+          server.middlewares.use(stateApiMiddleware(api));
           server.httpServer?.once('close', () => {
             api.close();
             db.close();
