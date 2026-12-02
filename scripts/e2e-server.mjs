@@ -357,8 +357,9 @@ schema.KSamplerSelect = {
   input: { required: { sampler_name: choices(['euler', 'euler_ancestral', 'heun']) } },
 };
 schema.SaveVideo = { input: { required: {} }, output_node: true };
-// The prompt helpers generate text with a Qwen3-VL encoder through TextGenerate.
+// ComfyUI provides TextGenerate and the bundled GPU prompt writer uses it internally.
 schema.TextGenerate = { input: { required: {} } };
+schema.ComfyMUIGPUTextGenerate = { input: { required: {} } };
 schema.PreviewAny = { input: { required: { source: ['*'] } }, output_node: true };
 // Native output contracts are also consumed by profile import and connection validation.
 for (const [name, output] of Object.entries({
@@ -692,7 +693,7 @@ const mock = createServer(async (req, res) => {
       globalThis.__legacyState = data && typeof data.entries === 'object' ? data : null;
       return send('comfymui-state.json');
     }
-    if (url.pathname === '/prompt' && data.prompt?.['3']?.class_type === 'TextGenerate') {
+    if (url.pathname === '/prompt' && data.prompt?.['3']?.class_type === 'ComfyMUIGPUTextGenerate') {
       const id = data.prompt_id || crypto.randomUUID();
       jobs.set(id, { start: Date.now(), prompt: data.prompt, text: '', assist: true });
       return send({ prompt_id: id, number: 0, node_errors: {} });

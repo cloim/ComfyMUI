@@ -31,3 +31,6 @@ host_unified_image_models:
   checkpoints: diffusion_models
   diffusion_models: diffusion_models
   unet_gguf: diffusion_models
+
+comfymui:
+  custom_nodes: /opt/comfymui/custom_nodes

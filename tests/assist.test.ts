@@ -128,9 +128,12 @@ describe('prompt helper output', () => {
       },
       5,
     );
-    expect(w['1'].inputs).toEqual({ clip_name: 'qwen3vl_4b.safetensors', type: 'krea2' });
+    expect(w['1']).toBeUndefined();
     expect(w['2'].inputs.image).toBe('assist/a.png [input]');
+    expect(w['3'].class_type).toBe('ComfyMUIGPUTextGenerate');
     expect(w['3'].inputs).toMatchObject({
+      clip_name: 'qwen3vl_4b.safetensors',
+      type: 'krea2',
       prompt: 'do it',
       image: ['2', 0],
       max_length: 160,

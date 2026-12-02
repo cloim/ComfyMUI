@@ -1,11 +1,11 @@
 import { expect, test, type Request } from '@playwright/test';
 
-// Prompt writing also goes through /comfy/prompt as a TextGenerate graph; these checks
+// Prompt writing also goes through /comfy/prompt; these checks
 // look only at image generations.
 const isGeneration = (request: Request) =>
   request.url().endsWith('/comfy/prompt') &&
   request.method() === 'POST' &&
-  request.postDataJSON()?.prompt?.['3']?.class_type !== 'TextGenerate';
+  request.postDataJSON()?.prompt?.['3']?.class_type !== 'ComfyMUIGPUTextGenerate';
 
 // The first test starts from an empty scenario list.
 test.beforeEach(async ({ request }) => {

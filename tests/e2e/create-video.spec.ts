@@ -237,7 +237,8 @@ test('기록의 이미지에서 영상으로 만들기를 누르면 사진을 �
   await page.getByLabel('만들고 싶은 것').fill('안개가 걷히고 카메라가 등대로 다가가요');
   const assist = page.waitForRequest(
     (r) =>
-      r.url().endsWith('/prompt') && r.postDataJSON()?.prompt?.['3']?.class_type === 'TextGenerate',
+      r.url().endsWith('/prompt') &&
+      r.postDataJSON()?.prompt?.['3']?.class_type === 'ComfyMUIGPUTextGenerate',
   );
   const submitted = page.waitForRequest(
     (r) =>

@@ -20,6 +20,7 @@ services:
       - ${HOST_MODELS_DIR:-E:/Models}:/host-models:rw
       # ComfyUI extra model paths configuration
       - ./docker/comfyui/extra_model_paths.yaml:/etc/comfyui/extra_model_paths.yaml:ro
+      - ./docker/comfyui/prompt-nodes:/opt/comfymui/custom_nodes:ro
     deploy:
       resources:
         reservations:

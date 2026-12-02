@@ -55,7 +55,7 @@ const helperRequest = (page: Page) =>
     (r) =>
       r.url().endsWith('/prompt') &&
       r.method() === 'POST' &&
-      r.postDataJSON()?.prompt?.['3']?.class_type === 'TextGenerate',
+      r.postDataJSON()?.prompt?.['3']?.class_type === 'ComfyMUIGPUTextGenerate',
   );
 
 test('만들고 싶은 내용은 새로고침과 화면 이동 후에도 유지하고 비운 값도 저장한다', async ({
@@ -176,7 +176,7 @@ test('아이디어는 한 번 작성하고 입력한 횟수만큼 서로 다른 
   page.on('request', (r) => {
     if (!r.url().endsWith('/prompt') || r.method() !== 'POST') return;
     const graph = r.postDataJSON().prompt;
-    if (graph['3']?.class_type === 'TextGenerate') helpers++;
+    if (graph['3']?.class_type === 'ComfyMUIGPUTextGenerate') helpers++;
     else if (graph['5']?.inputs.seed !== undefined) seeds.push(graph['5'].inputs.seed);
   });
   await page.getByLabel('만들고 싶은 것').fill('새벽 항구');
@@ -204,7 +204,7 @@ test('글로 적은 아이디어를 모델 프롬프트로 바꿔 프롬프트 �
   const body = (await sent).postDataJSON();
   expect(body.front).toBe(true);
   expect(body.client_id).toMatch(/^comfymui-assist-/);
-  expect(body.prompt['1'].inputs).toEqual({
+  expect(body.prompt['3'].inputs).toMatchObject({
     clip_name: 'Qwen/qwen3vl_4b.safetensors',
     type: 'krea2',
   });

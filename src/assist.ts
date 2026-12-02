@@ -10,8 +10,8 @@ import {
 import { isVideoFamily } from './models';
 
 // The prompt helpers (the create screen and the scenario AI prompt) write prompts with a
-// text encoder that is already installed in ComfyUI. ComfyUI's TextGenerate node turns
-// these encoders into a chat model, so no outside AI service is needed. Settings > AI
+// text encoder that is already installed in ComfyUI. The GPU prompt writer frees the
+// encoder before returning its text. No outside AI service is needed. Settings > AI
 // picks one; automatic picks the first one installed in this order (the 4B Qwen3-VL
 // answers in seconds once loaded). The LTX Gemma encoders load but write gibberish, and
 // T5 or CLIP cannot write at all, so they are not offered.
@@ -22,6 +22,7 @@ const ENCODERS: { test: RegExp; type: string; label: string }[] = [
 ];
 export type AssistEncoder = { clip: string; type: string };
 export type TextEncoderOption = AssistEncoder & { label: string };
+export const GPU_PROMPT_NODE = 'ComfyMUIGPUTextGenerate';
 
 export function textEncoders(info: ObjectInfo | null): TextEncoderOption[] {
   if (!info?.TextGenerate || !info.PreviewAny) return [];
@@ -126,11 +127,11 @@ export function buildAssistWorkflow(
   seed = Math.floor(Math.random() * 2 ** 32),
 ): Workflow {
   const w: Workflow = {
-    '1': { class_type: 'CLIPLoader', inputs: { clip_name: encoder.clip, type: encoder.type } },
     '3': {
-      class_type: 'TextGenerate',
+      class_type: GPU_PROMPT_NODE,
       inputs: {
-        clip: ['1', 0],
+        clip_name: encoder.clip,
+        type: encoder.type,
         prompt: instruction,
         max_length: mode === 'edit' ? 160 : 420,
         // An edit should follow the request closely; prompts may vary from run to run.

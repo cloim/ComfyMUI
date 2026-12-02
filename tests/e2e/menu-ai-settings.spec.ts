@@ -58,8 +58,8 @@ test('설정의 AI 텍스트 모델에서 ComfyUI 텍스트 인코더를 고른�
   let encoder = '';
   page.on('request', (r) => {
     const body = r.postDataJSON?.();
-    if (r.url().endsWith('/prompt') && body?.prompt?.['3']?.class_type === 'TextGenerate')
-      encoder = body.prompt['1'].inputs.clip_name;
+    if (r.url().endsWith('/prompt') && body?.prompt?.['3']?.class_type === 'ComfyMUIGPUTextGenerate')
+      encoder = body.prompt['3'].inputs.clip_name;
   });
   await page.goto('/create');
   await page.getByRole('textbox', { name: '만들고 싶은 것' }).fill('조용한 항구의 새벽');
