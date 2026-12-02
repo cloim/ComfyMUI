@@ -1,11 +1,31 @@
+import math
+
 import torch
 
 import comfy.model_management as model_management
 import comfy.sd
+import comfy.utils
 import folder_paths
 from comfy_api.latest import ComfyExtension, io
 from comfy_extras.nodes_textgen import TextGenerate
 from nodes import CLIPLoader
+
+# Qwen-VL reads a photo at its own size up to about 12.8MP. A 4MP photo becomes thousands
+# of vision tokens and can take minutes on an 8GB GPU before the first word, while about
+# one megapixel is plenty for describing the scene.
+MAX_IMAGE_PIXELS = 1024 * 1024
+
+
+def shrink_image(image):
+    if not isinstance(image, torch.Tensor) or image.ndim != 4:
+        return image
+    height, width = image.shape[1], image.shape[2]
+    if height * width <= MAX_IMAGE_PIXELS:
+        return image
+    scale = math.sqrt(MAX_IMAGE_PIXELS / (height * width))
+    w, h = max(32, round(width * scale)), max(32, round(height * scale))
+    resized = comfy.utils.common_upscale(image.movedim(-1, 1), w, h, "area", "disabled")
+    return resized.movedim(1, -1)
 
 
 class ComfyMUIGPUTextGenerate(TextGenerate):
@@ -31,6 +51,13 @@ class ComfyMUIGPUTextGenerate(TextGenerate):
         if device.type == "cpu":
             raise RuntimeError("프롬프트 작성에는 GPU가 필요해요. ComfyUI의 GPU 설정을 확인해 주세요.")
 
+        if inputs.get("image") is not None:
+            inputs["image"] = shrink_image(inputs["image"])
+        if inputs.get("images"):
+            inputs["images"] = {k: shrink_image(v) for k, v in inputs["images"].items()}
+
+        # The first token is the first point where TextGenerate itself notices a cancel.
+        model_management.throw_exception_if_processing_interrupted()
         cpu = torch.device("cpu")
         clip = comfy.sd.load_clip(
             ckpt_paths=[folder_paths.get_full_path_or_raise("text_encoders", clip_name)],
@@ -44,6 +71,7 @@ class ComfyMUIGPUTextGenerate(TextGenerate):
 
         # Return only text so ComfyUI does not cache the encoder as a node output.
         try:
+            model_management.throw_exception_if_processing_interrupted()
             return super().execute(clip=clip, **inputs)
         finally:
             if patcher in model_management.loaded_models():
