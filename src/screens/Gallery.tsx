@@ -22,7 +22,8 @@ import { HistoryDetail, HistoryResult } from '../components/HistoryDetail';
 import { CompareViewer } from '../components/CompareViewer';
 import { HeaderActions, HeaderActionButton } from '../components/HeaderActions';
 import { SetPreviewModal } from '../components/SetPreviewModal';
-import { isGalleryJob, splitBatches } from '../gallery';
+import { GALLERY_BASE, galleryKey, isGalleryJob, splitBatches } from '../gallery';
+import { outputKey } from '../outputs';
 import { getJobDurationMs } from '../estimate';
 import {
   galleryWindow,
@@ -48,10 +49,28 @@ export default function Gallery() {
     galleryJob,
     defaultPrompts,
   } = useStudio();
-  const fileJobs = useMemo(
-    () => gallery?.files.map((f) => galleryJob(f, defaultPrompts.negative)) || [],
-    [gallery, galleryJob, defaultPrompts.negative],
-  );
+  const fileJobs = useMemo(() => {
+    const byPath = new Map<string, Job>();
+    for (const job of localJobs) {
+      if (job.base !== GALLERY_BASE || job.status !== 'complete') continue;
+      for (const image of job.video ? job.videos || [] : job.images) {
+        const key = outputKey(image);
+        if (!byPath.has(key)) byPath.set(key, job);
+      }
+    }
+    return (
+      gallery?.files.map((file) => {
+        const indexed = galleryJob(file, defaultPrompts.negative);
+        const local = byPath.get(galleryKey(file));
+        if (!local || file.settings?.originalIntent || !local.settings.createTask) return indexed;
+        const match = file.requestToken
+          ? file.requestToken === (local.requestToken || local.id)
+          : file.mtime >= (local.startedAt ?? local.createdAt) - 5000 &&
+            file.mtime <= (local.completedAt ?? local.createdAt) + 5000;
+        return match ? { ...indexed, settings: local.settings } : indexed;
+      }) || []
+    );
+  }, [gallery, galleryJob, defaultPrompts.negative, localJobs]);
   const writtenTimes = useMemo(() => {
     const times = new Map<string, number>();
     for (const file of gallery?.files || []) {

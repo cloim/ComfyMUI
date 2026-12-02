@@ -88,11 +88,12 @@ test('이미지 결과의 영상으로 만들기는 첫 프레임과 영상 계�
   await expect(page.getByText('생성 완료', { exact: true })).toBeVisible({ timeout: 15000 });
   await page.locator('#positive').fill('a different scene');
 
-  await page.getByRole('link', { name: '영상으로 만들기' }).click();
+  await page.getByRole('link', { name: '이 이미지로 영상' }).click();
   await expect(page).toHaveURL(/\/create$/);
   await expect(page.getByRole('combobox', { name: '모델 계열' })).toHaveValue('ltx2');
   await expect(page.getByRole('heading', { name: '상세 설정' })).toBeVisible();
-  await expect(page.getByAltText('첫 프레임 이미지')).toBeVisible();
+  await expect(page.getByAltText('넣은 사진')).toBeVisible();
+  await expect(page.getByLabel('만들고 싶은 것')).toBeFocused();
   // The image prompt comes along, even after the prompt was changed.
   await expect(page.locator('#positive')).toHaveValue('a quiet harbor at dawn');
   await expect(page.getByRole('spinbutton', { name: '첫 프레임 강도' })).toHaveValue('1');
@@ -134,7 +135,7 @@ test('이미지 결과의 영상으로 만들기는 첫 프레임과 영상 계�
   expect(body.prompt['43'].inputs.frame_idx).toBe(-1);
   expect(body.prompt['15'].inputs.samples).toEqual(['45', 2]);
 
-  await page.getByRole('button', { name: '첫 프레임 해제' }).click();
+  await page.getByRole('button', { name: '사진 빼기' }).click();
   await expect(page.getByAltText('첫 프레임 이미지')).toHaveCount(0);
   await expect(page.getByAltText('넣은 사진')).toHaveCount(0);
 });
@@ -209,20 +210,21 @@ test('기록의 이미지에서 영상으로 만들기를 누르면 사진을 �
     .click();
   await page
     .getByRole('dialog', { name: '생성 기록' })
-    .getByRole('link', { name: '영상으로 만들기' })
+    .getByRole('link', { name: '이 이미지로 영상' })
     .click();
   await expect(page).toHaveURL(/\/create$/);
   await expect(page.getByRole('combobox', { name: '모델 계열' })).toHaveValue('ltx2');
   await expect(page.locator('#positive')).toHaveValue('a lighthouse in morning fog');
   const attachment = page.getByAltText('넣은 사진');
-  const firstFrame = page.getByAltText('첫 프레임 이미지');
-  await expect(firstFrame).toBeVisible();
-  const url = (await firstFrame.getAttribute('src'))!;
-  await expect(attachment).toHaveAttribute('src', url);
+  await expect(attachment).toBeVisible();
+  const url = (await attachment.getAttribute('src'))!;
+  await expect(page.getByLabel('만들고 싶은 것')).toBeFocused();
   await expect
     .poll(() => attachment.evaluate((img: HTMLImageElement) => img.naturalWidth))
     .toBeGreaterThan(0);
-  await expect.poll(() => savedState(page, 'cm-create-attachment')).toBeNull();
+  await expect
+    .poll(() => savedState(page, 'cm-create-attachment'))
+    .toMatchObject({ name: 'other.png' });
   await page.reload();
   await expect(attachment).toHaveAttribute('src', url);
   const expand = page.getByRole('button', { name: '첨부한 사진 크게 보기' });
@@ -254,7 +256,6 @@ test('기록의 이미지에서 영상으로 만들기를 누르면 사진을 �
   await expect(attachment).toHaveAttribute('src', url);
   await page.getByRole('button', { name: '사진 빼기' }).click();
   await expect(attachment).toHaveCount(0);
-  await expect(firstFrame).toHaveCount(0);
 });
 
 test('업스케일한 이미지로 영상을 만들면 업스케일 전 원본 크기를 쓴다', async ({ page }) => {
@@ -275,7 +276,7 @@ test('업스케일한 이미지로 영상을 만들면 업스케일 전 원본 �
   await expect(page.getByText('업스케일 1024 × 576 → 2048 × 1152')).toBeVisible();
   await expect(page.getByText('생성 완료', { exact: true })).toBeVisible({ timeout: 15000 });
 
-  await page.getByRole('link', { name: '영상으로 만들기' }).click();
+  await page.getByRole('link', { name: '이 이미지로 영상' }).click();
   await expect(page.getByRole('combobox', { name: '모델 계열' })).toHaveValue('ltx2');
   await expect(page.getByLabel('너비', { exact: true })).toHaveValue('1024');
   await expect(page.getByLabel('높이', { exact: true })).toHaveValue('576');

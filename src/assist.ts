@@ -4,6 +4,7 @@ import {
   newId,
   options,
   type ImageRef,
+  type Lora,
   type ObjectInfo,
   type Workflow,
 } from './domain';
@@ -55,31 +56,66 @@ export type AssistRequest = {
   // LoRA trigger words of the selected character or style LoRAs.
   triggers?: string[];
   audio?: boolean;
+  model?: string;
+  loras?: Lora[];
+  canvas?: { width: number; height: number; seconds?: number };
 };
 
 const RULES =
-  'The request may be written in Korean or another language: understand it and write in English. Keep every word written in Latin letters exactly as given, with its letter case, because it may be a LoRA trigger word. Output only the final text, with no preamble, headings, quotes, markdown or notes.';
+  'The request may be written in Korean or another language: understand it and write in English. Preserve every restriction, exclusion, negation, only condition, and element that must stay unchanged. Explicitly express each constraint in English, and never add a detail that contradicts it. Keep every word written in Latin letters exactly as given, with its letter case, because it may be a LoRA trigger word. Output only the final text, with no preamble, headings, quotes, markdown or notes.';
+const EXCLUSIONS =
+  'If the request forbids adding, showing or changing something, end the prompt with a separate literal "Do not" or "No" sentence naming each prohibited item. A sentence about what to keep unchanged does not replace an explicit prohibition.';
 const IMAGE_STYLE =
-  'Write one paragraph of natural English prose (60 to 120 words) for a text-to-image model: the main subject first, then their appearance, clothing, pose and expression, the setting, the lighting, the camera framing and lens, and the overall mood. Be concrete and visual.';
+  'Write one paragraph of natural English prose (60 to 120 words) for a text-to-image model. Describe the scene first: subject, appearance, action, setting and light. Then describe the composition: subject placement, framing, viewpoint and lens when applicable. Be concrete and visual.';
 const VIDEO_STYLE =
-  'Write one paragraph of present-tense English (80 to 150 words) for a text-to-video model. Start with the main action, then describe the movements and gestures in the order they happen, how the camera moves, and how the light and the setting change. Keep it physically plausible and continuous, with no scene cuts.';
+  'Write one paragraph of present-tense English (80 to 150 words) for a text-to-video model. Describe subject motion and gestures in chronological order. In a separate sentence describe camera movement or a locked camera, as requested. Keep movement physically plausible and continuous unless a cut is requested.';
 
 export function assistInstruction(r: AssistRequest): string {
   const idea = r.idea.trim();
   const triggers = (r.triggers || []).filter(Boolean);
-  const character = triggers.length
-    ? ` The main subject is the character "${triggers.join(', ')}": refer to them with exactly these words.`
+  const character =
+    triggers.length && r.mode === 'remake'
+      ? ` Use the selected LoRA cues "${triggers.join(', ')}" exactly. Treat a cue as a different character only when it identifies a character.`
+      : '';
+  const context = r.model
+    ? ` Target model and input context: ${JSON.stringify({ family: r.family, model: r.model, loras: r.loras || [], canvas: r.canvas })}. Use this information to fit the prompt to the model and input, without mentioning technical settings in the result.`
     : '';
-  const sound = r.audio ? ' End with one short sentence about the sounds that are heard.' : '';
+  const cues =
+    triggers.length && r.mode !== 'remake'
+      ? ` Use the selected LoRA cues "${triggers.join(', ')}" exactly where relevant. Distinguish style cues from character cues and preserve the user's restrictions.`
+      : '';
+  const rules = `${context}${cues} ${RULES} ${EXCLUSIONS}`;
+  const sound = r.audio
+    ? ' Include one short sentence about the sounds or silence the request calls for.'
+    : '';
   if (r.mode === 'edit')
-    return `Look at the photo. Write one or two English sentences that tell an image-editing model how to change this photo. Requested change: ${idea}. State exactly what changes, then state that the person's face and identity, the pose, the framing, the background and the lighting stay the same unless the request changes them. ${RULES}`;
+    return `Look at the photo as the original to edit${r.family === 'qwen21' ? ' (<image1>)' : ''}. Write concise English instructions for an image-editing model. State exactly what changes in one sentence, then explicitly state what must stay the same in a separate sentence. Preserve identity, pose, framing, background and light where applicable unless requested otherwise.${rules}\nRequested change: ${idea}`;
   if (r.mode === 'motion')
-    return `Look at the photo: it is ${r.referenceVideo ? 'the visual reference <Picture 1> for a video' : 'the first frame of a video'}. ${VIDEO_STYLE} Keep the people and the place exactly as they appear in the photo and describe them only briefly.${character}${sound} Requested motion: ${idea || 'natural, subtle motion that suits the scene'}. ${RULES}`;
+    return `Look at the photo: it is ${r.referenceVideo ? 'the visual reference <Picture 1> for a video' : 'the first frame of a video'}. ${VIDEO_STYLE} Use the photo to anchor the opening appearance and setting. Keep appearance and framing where the request calls for it.${sound} Requested motion: ${idea || 'natural, subtle motion that suits the scene'}.${rules}`;
   if (r.mode === 'remake')
-    return `Look at the photo. ${IMAGE_STYLE} Recreate the photo's composition, pose, setting, lighting, framing and mood${character ? ', but the person is a different character: do not describe their face, hair or eye colour from the photo' : ''}.${character}${idea ? ` Apply this change: ${idea}.` : ''} ${RULES}`;
+    return `Look at the photo. ${IMAGE_STYLE} Recreate the photo's composition, pose, setting, lighting, framing and mood${character ? '; if the request changes the character, do not describe their face, hair or eye colour from the photo' : ''}.${character}${idea ? ` Apply this change: ${idea}.` : ''}${rules}`;
   if (isVideoFamily(r.family))
-    return `${VIDEO_STYLE} Describe the subject's appearance and the setting once, briefly.${character}${sound} Request: ${idea}. ${RULES}`;
-  return `${IMAGE_STYLE} Keep every detail of the request and fill in what it leaves open.${character} Request: ${idea}. ${RULES}`;
+    return `${VIDEO_STYLE} Describe the subject's appearance and the setting once, briefly.${sound} Request: ${idea}.${rules}`;
+  return `${IMAGE_STYLE} Keep every detail of the request and fill in what it leaves open. Request: ${idea}.${rules}`;
+}
+
+// The model can paraphrase a prohibition, but an affirmative draft alone can drop it.
+export function keepsExplicitExclusions(idea: string, prompt: string) {
+  const forbids = /(?:지\s*(?:마(?:세요|십시오|요|라)|말(?:고|아|기))|금지)/u.test(idea);
+  const forbidsText =
+    /(?:글자|텍스트|자막|문구)(?:를|은|는)?\s*(?:(?:절대\s*)?(?:넣|추가하|쓰|표시하)지\s*(?:마|말|않)|없이|금지)/u.test(
+      idea,
+    );
+  const exclusion = /\b(?:no|not|without|never|avoid|exclude|omit|free of|[a-z]+-free)\b/i;
+  const text = /\b(?:text|lettering|letters?|typography|captions?|subtitles?|words?|writing)\b/i;
+  if (
+    forbidsText &&
+    !prompt.split(/[.!?;\n]+/).some((part) => text.test(part) && exclusion.test(part))
+  )
+    return false;
+  return (
+    !forbids || exclusion.test(prompt) || /\b(?:unchanged|intact|fixed|stationary)\b/i.test(prompt)
+  );
 }
 
 export type ScenarioPromptInput = {

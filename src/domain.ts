@@ -22,6 +22,7 @@ export type ObjectInfo = Record<
   }
 >;
 export type Lora = { name: string; model: number; clip: number };
+export type CreateTask = 'image' | 'edit' | 'video';
 export type Generation = {
   architecture: ModelFamily;
   automaticProfile?: AutomaticProfile;
@@ -33,6 +34,8 @@ export type Generation = {
   model: string;
   positive: string;
   negative: string;
+  createTask?: CreateTask;
+  originalIntent?: string;
   loras: Lora[];
   width: number;
   height: number;
@@ -52,6 +55,7 @@ export type Generation = {
   // model and re-sampled at low denoise in the same run, so one job saves the final image.
   finish?: FinishSpec | null;
   editSource?: ImageRef;
+  editSourceBase?: string;
   // Further Qwen2.1 edit references after editSource, seen as <image2>, <image3>, ...
   editReferences?: ImageRef[];
   // Video families only. Missing values use videoDefaults.
@@ -133,10 +137,13 @@ export function baseSettings(s: Generation): Generation {
 }
 export function reusableSettings(input: Generation): Generation {
   const settings = baseSettings(structuredClone(input));
-  // The create screen shows the photo being edited and can clear it, so a Qwen 2.1 edit
-  // keeps its photo. Scenario character references have no place there.
-  if (settings.architecture !== 'qwen21') delete settings.editSource;
-  delete settings.editReferences;
+  // Task records carry their own sources. Older storyboard settings can have separate
+  // character references, which the single-image create screen cannot manage.
+  if (!settings.createTask && settings.architecture !== 'qwen21') {
+    delete settings.editSource;
+    delete settings.editSourceBase;
+  }
+  if (!settings.createTask) delete settings.editReferences;
   if (!isVideoFamily(settings.architecture)) {
     delete settings.firstFrame;
     delete settings.identityImage;
@@ -218,7 +225,7 @@ export function migrateGenerationSettings(settings: Generation): Generation {
   if (settings.automaticProfile?.id === settings.architecture)
     registerAutomaticProfiles([settings.automaticProfile]);
   let next = settings;
-  if (isLegacyDefaultPrompt(next.positive)) {
+  if (!next.originalIntent && !next.createTask && isLegacyDefaultPrompt(next.positive)) {
     next = { ...next, positive: defaults.positive };
   }
   if (

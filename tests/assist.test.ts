@@ -5,6 +5,7 @@ import {
   assistInstruction,
   buildAssistWorkflow,
   cleanAssistText,
+  keepsExplicitExclusions,
   limitPhotoSize,
   runAssist,
 } from '../src/assist';
@@ -111,6 +112,21 @@ describe('prompt helper instructions', () => {
 });
 
 describe('prompt helper output', () => {
+  it('checks for omitted explicit prohibitions before accepting a converted draft', () => {
+    const idea = '주전자 색만 파란색으로 바꾸세요. 위치는 유지하고 글자를 추가하지 마세요.';
+    const partial = 'Change only the kettle color to blue. Keep the position unchanged.';
+    expect(keepsExplicitExclusions(idea, partial)).toBe(false);
+    expect(
+      keepsExplicitExclusions(idea, 'No camera movement. Add the text in the background.'),
+    ).toBe(false);
+    expect(keepsExplicitExclusions(idea, partial + ' Do not add text.')).toBe(true);
+    expect(keepsExplicitExclusions('배는 넣지 마세요', 'A quiet harbor.')).toBe(false);
+    expect(keepsExplicitExclusions('배는 넣지 마세요', 'A quiet harbor without boats.')).toBe(true);
+    expect(keepsExplicitExclusions('배경을 바꾸지 마세요', 'Keep the background unchanged.')).toBe(
+      true,
+    );
+    expect(keepsExplicitExclusions('한적한 항구', 'A quiet harbor.')).toBe(true);
+  });
   it('strips labels, quotes, thinking and line breaks', () => {
     expect(cleanAssistText('<think>hmm</think>\n"Prompt: A cat\nsits."')).toBe('A cat sits.');
     expect(cleanAssistText('**Instruction:** Change the hair.')).toBe('Change the hair.');

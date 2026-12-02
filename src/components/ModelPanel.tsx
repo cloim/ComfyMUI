@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from 'react';
+import { useMemo } from 'react';
 import { Box, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useStudioSelector } from '../studio';
@@ -13,8 +13,9 @@ import {
 } from '../models';
 import { Section, Picker, Field, IconButton, SelectControl } from './ui';
 import { generationProfile } from '../generation-profiles';
+import { acceptsCreateTask } from '../create-task';
 
-export default function ModelPanel({ children }: { children?: ReactNode }) {
+export default function ModelPanel() {
   const navigate = useNavigate();
   const {
     settings: s,
@@ -26,6 +27,8 @@ export default function ModelPanel({ children }: { children?: ReactNode }) {
     refreshModels,
     notify,
     automaticProfiles,
+    attachment,
+    sourceSize,
   } = useStudioSelector((s) => ({
     settings: s.settings,
     setSettings: s.setSettings,
@@ -36,6 +39,8 @@ export default function ModelPanel({ children }: { children?: ReactNode }) {
     refreshModels: s.refreshModels,
     notify: s.notify,
     automaticProfiles: s.automaticProfiles,
+    attachment: s.createAttachment,
+    sourceSize: s.sourceSize,
   }));
   const entries = useMemo(
     () => catalog(info, familyAssignments, modelOrder),
@@ -80,8 +85,8 @@ export default function ModelPanel({ children }: { children?: ReactNode }) {
     if (family === s.architecture) return;
     const list = entries.filter((e) => e.family === family);
     const first = list[0];
-    setSettings((prev) =>
-      first
+    setSettings((prev) => {
+      const next = first
         ? selectModel(prev, first, info, familyAssignments)
         : {
             ...prev,
@@ -93,8 +98,31 @@ export default function ModelPanel({ children }: { children?: ReactNode }) {
             clip2: '',
             vae: '',
             audioVae: '',
-          },
-    );
+          };
+      if (!prev.createTask || acceptsCreateTask(family, prev.createTask)) {
+        if (!(attachment || (prev.createTask && (prev.editSource || prev.firstFrame)))) return next;
+        return {
+          ...next,
+          ...sourceSize(next, prev.width, prev.height),
+          ...(prev.createTask === 'edit' && {
+            editSource: prev.editSource,
+            editSourceBase: prev.editSourceBase,
+          }),
+          ...(prev.createTask === 'video' && { firstFrame: prev.firstFrame }),
+        };
+      }
+      return {
+        ...next,
+        createTask: undefined,
+        originalIntent: undefined,
+        editSource: undefined,
+        editSourceBase: undefined,
+        editReferences: undefined,
+        firstFrame: null,
+        identityImage: null,
+        identityLock: false,
+      };
+    });
     if (s.loras.length) notify('계열을 바꾸며 LoRA와 인코더를 해당 계열에 맞게 초기화했어요');
   }
   return (
@@ -254,7 +282,6 @@ export default function ModelPanel({ children }: { children?: ReactNode }) {
               )}
             </div>
           </details>
-          {!automatic && children}
           <p
             role="status"
             aria-live="polite"

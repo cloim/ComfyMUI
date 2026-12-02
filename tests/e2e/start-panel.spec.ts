@@ -120,9 +120,7 @@ test('만들기 배치와 접힘 상태, 사진 확대를 모바일과 PC에서 
   await expect(prompt).not.toHaveAttribute('open');
   await expect(page.locator('summary').filter({ hasText: /^LoRA/ })).toBeVisible();
   await expect(page.getByRole('banner').getByTestId('generate')).toHaveCount(0);
-  await expect(
-    page.getByRole('button', { name: /프롬프트만 쓰기|모델과 LoRA 계열 분류/ }),
-  ).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /모델과 LoRA 계열 분류/ })).toHaveCount(0);
   await expect(page.getByPlaceholder(/한국어도 좋아요/)).toHaveCount(0);
   await prompt.locator('summary').click();
   const modelPadding = await model.evaluate((heading) => {
@@ -240,7 +238,7 @@ test('프롬프트를 쓰는 동안 다른 화면으로 가도 취소하지 않�
     (r) => r.url().endsWith('/prompt') && Boolean(r.postDataJSON()?.prompt?.['7']),
   );
   await page.getByRole('button', { name: '만들기', exact: true }).click();
-  await expect(page.getByText('프롬프트를 쓰고 생성 요청을 보내고 있어요')).toBeVisible();
+  await expect(page.getByText('프롬프트를 준비하고 있어요')).toBeVisible();
   await page.getByRole('link', { name: '기록' }).first().click();
   await expect(page).toHaveURL(/\/gallery/);
   left();
@@ -283,9 +281,9 @@ test('Qwen 2.1을 선택한 상태에서 첨부한 사진을 편집 원본으로
   // The form keeps the limited size and only the submitted latent grid is aligned.
   expect(body.prompt['51'].inputs).toMatchObject({ width: 896, height: 1184 });
   await expect(page.getByRole('combobox', { name: '모델 계열' })).toHaveValue('qwen21');
-  await expect(page.getByAltText('고칠 사진')).toBeVisible();
-  await page.getByRole('button', { name: '사진 고치기 해제' }).click();
-  await expect(page.getByAltText('고칠 사진')).toHaveCount(0);
+  await expect(page.getByAltText('넣은 사진')).toBeVisible();
+  await page.getByRole('button', { name: '사진 빼기' }).click();
+  await expect(page.getByAltText('넣은 사진')).toHaveCount(0);
 });
 
 test('LTX 모델과 사진으로 생성한 뒤 사진 없이 입력하면 신규 영상을 생성한다', async ({ page }) => {
@@ -303,7 +301,7 @@ test('LTX 모델과 사진으로 생성한 뒤 사진 없이 입력하면 신규
     'She slowly turns toward the camera as the light flickers.',
   );
   await expect(page.getByRole('combobox', { name: '모델 계열' })).toHaveValue('ltx2');
-  await expect(page.getByAltText('첫 프레임 이미지')).toBeVisible();
+  await expect(page.getByAltText('넣은 사진')).toBeVisible();
   await expect(page.getByLabel('너비', { exact: true })).toHaveValue('600');
   await expect(page.getByLabel('높이', { exact: true })).toHaveValue('800');
   await expect(page.getByTestId('generate')).toBeEnabled();
@@ -316,7 +314,7 @@ test('LTX 모델과 사진으로 생성한 뒤 사진 없이 입력하면 신규
   await page.getByTestId('generate').click();
   const graph = (await generated).postDataJSON().prompt;
   expect(Object.values(graph).some((node: any) => node.class_type === 'LoadImage')).toBe(false);
-  await expect(page.getByAltText('첫 프레임 이미지')).toHaveCount(0);
+  await expect(page.getByAltText('넣은 사진')).toHaveCount(0);
   await expect(page.getByRole('combobox', { name: '모델 계열' })).toHaveValue('ltx2');
 });
 

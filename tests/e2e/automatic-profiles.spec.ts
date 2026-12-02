@@ -24,7 +24,7 @@ const profile = prepareAutomaticProfile(
   'a'.repeat(40),
 ) as unknown as AutomaticProfile;
 
-async function connect(page: Page, missing = false) {
+async function connect(page: Page, missing = false, withoutAssist = false) {
   let polls = 0;
   await page.route('**/api/generation-profiles*', (route) => {
     const scanning = polls++ === 0;
@@ -61,9 +61,10 @@ async function connect(page: Page, missing = false) {
           ];
       }
     }
-    // A newly installed image model works without a separate prompt-writing LLM.
-    delete info.TextGenerate;
-    delete info.PreviewAny;
+    if (withoutAssist) {
+      delete info.TextGenerate;
+      delete info.PreviewAny;
+    }
     if (missing) delete info.ModelSamplingAuraFlow;
     await route.fulfill({ json: info });
   });
@@ -71,6 +72,25 @@ async function connect(page: Page, missing = false) {
 }
 test.beforeEach(async ({ request }) => {
   expect((await request.post('/api/state/reset')).ok()).toBe(true);
+});
+
+test('AI 인코더가 없어도 자동 모델의 직접 프롬프트 생성은 사용할 수 있다', async ({ page }) => {
+  await connect(page, false, true);
+  await page.getByLabel('모델 계열', { exact: true }).selectOption(profile.id);
+  await page.getByLabel('만들고 싶은 것').fill('맑은 호수와 숲');
+  await page.getByTestId('generate').click();
+  await expect(page.getByRole('alert')).toContainText('텍스트 인코더가 없어요');
+  await page.getByText('변환문 미리보기 및 편집', { exact: true }).click();
+  await page.getByRole('button', { name: '직접 작성', exact: true }).click();
+  await page.getByRole('textbox', { name: '실행할 변환문' }).fill('A lake and a forest.');
+  const submitted = page.waitForRequest(
+    (r) => r.url().endsWith('/prompt') && Boolean(r.postDataJSON()?.prompt?.['7']),
+  );
+  await page.getByTestId('generate').click();
+  const { prompt: graph } = (await submitted).postDataJSON();
+  const prompt = profile.bindings.find((binding) => binding.key === 'positive')!;
+  expect(graph[prompt.node].inputs[prompt.input]).toBe('A lake and a forest.');
+  await expect(page.getByLabel('만들고 싶은 것')).toHaveValue('맑은 호수와 숲');
 });
 
 test('새 아키텍처를 자동 표시하고 공식 그래프로 생성하며 새로고침 후 재사용한다', async ({
@@ -93,7 +113,9 @@ test('새 아키텍처를 자동 표시하고 공식 그래프로 생성하며 �
   await page.getByTestId('generate').click();
   const graph = (await submitted).postDataJSON().prompt;
   const prompt = profile.bindings.find((b) => b.key === 'positive')!;
-  expect(graph[prompt.node].inputs[prompt.input]).toBe('맑은 호수와 숲');
+  expect(graph[prompt.node].inputs[prompt.input]).toBe(
+    'A detailed mock prompt about a quiet harbor at dawn.',
+  );
   expect(Object.values(graph).some((n: any) => n.class_type === 'ModelSamplingAuraFlow')).toBe(
     true,
   );

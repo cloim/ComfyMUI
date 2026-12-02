@@ -2,7 +2,6 @@ import { useDatabaseState } from '../db-state';
 import { useState, useEffect, useRef, type ComponentProps, type RefObject } from 'react';
 import {
   SlidersHorizontal,
-  Plus,
   Trash2,
   WandSparkles,
   ChevronDown,
@@ -25,7 +24,6 @@ import {
   Field,
   Section,
   Numeric,
-  Slider,
   Modal,
   SelectControl,
   IconButton,
@@ -38,8 +36,9 @@ import { PromptHelper } from '../components/PromptHelper';
 import { DraftTextarea } from '../components/DraftField';
 import ModelPanel from '../components/ModelPanel';
 import { StartPanel } from '../components/StartPanel';
-import { LoraPicker } from '../components/LoraPicker';
-import { compatibleAssets, isVideoFamily, families, qualityProfileForModel } from '../models';
+import { CreateLoras } from '../components/CreateLoras';
+import { createTask, createTasks } from '../create-task';
+import { isVideoFamily, families, qualityProfileForModel } from '../models';
 import { imageUrl } from '../api';
 import { videoOptions } from '../ltx';
 import { fitH3ErosTurboSize, isH3ErosTurbo } from '../h3';
@@ -88,15 +87,13 @@ export default function Create() {
   const {
     settings: s,
     setSettings,
-    info,
-    familyAssignments,
     referenceAttached,
+    selectTask,
   } = useStudioSelector((state) => ({
     settings: state.settings,
     setSettings: state.setSettings,
-    info: state.info,
-    familyAssignments: state.familyAssignments,
     referenceAttached: state.referenceAttached,
+    selectTask: state.selectCreateTask,
   }));
   const promptTextareaRef = useRef<HTMLTextAreaElement>(null);
   const negativeTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -104,7 +101,6 @@ export default function Create() {
     patch({ positive: next });
   }
 
-  const [addLora, setAddLora] = useState(false);
   const [negative, setNegative] = useState(false);
   const positiveStyle = usePersistedTextareaHeight(promptTextareaRef, POSITIVE_HEIGHT_KEY, 96, 800);
   const negativeStyle = usePersistedTextareaHeight(
@@ -120,6 +116,7 @@ export default function Create() {
     if (s.batch !== 1 || s.workflow) patch({ batch: 1, workflow: null });
   }, [s.batch, s.workflow]);
   const video = isVideoFamily(s.architecture);
+  const task = createTask(s);
   const profile = generationProfile(s.architecture);
   const referenceStrengthSupported = !profile.automatic
     ? !video || Boolean(profile.videoControls?.frameStrength)
@@ -142,114 +139,71 @@ export default function Create() {
   const sizeRange = video ? { min: 256, max: 1920 } : { min: 64, max: 4096 };
   const currentRatio = ratios.find((r) => r.w === s.width && r.h === s.height);
   const ratioValue = currentRatio ? `${currentRatio.w}x${currentRatio.h}` : 'custom';
-  const loras = compatibleAssets(info, 'lora', s.architecture, familyAssignments);
   return (
     <div className="mx-auto flex w-full max-w-[1240px] flex-col gap-4 px-4 py-4 sm:px-5 lg:flex-row lg:gap-5 lg:px-6 lg:py-5">
       <div className="flex min-w-0 flex-1 flex-col gap-3.5">
-        <fieldset className="flex min-w-0 flex-col gap-3.5 disabled:opacity-45">
-          <ModelPanel>
-            <details className="rounded-lg bg-paper p-3">
-              <summary className="cursor-pointer text-xs font-semibold">
-                LoRA <span className="ml-1 font-normal text-muted">{s.loras.length}개 적용</span>
-              </summary>
-              <div className="mt-3">
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <HelpTip label="LoRA 강도">
-                    <div className="flex flex-col gap-2 break-keep">
-                      <p>
-                        <b>모델 강도</b>
-                        <br />
-                        이미지를 만드는 모델에 LoRA의 스타일과 특징을 반영하는 정도예요
-                      </p>
-                      <p>
-                        <b>CLIP 강도</b>
-                        <br />
-                        프롬프트를 해석하는 텍스트 인코더에 LoRA를 반영하는 정도예요
-                      </p>
-                      <p>
-                        0은 적용하지 않고, 1은 기본 배율로 적용해요. 값을 높일수록 효과가 강해지며
-                        이미지가 왜곡될 수 있어요
-                      </p>
-                      <p>
-                        CLIP 강도는 Flux 계열에서 조절하며, 텍스트 인코더 가중치가 포함된 LoRA에
-                        적용돼요
-                      </p>
-                    </div>
-                  </HelpTip>
-                  <button
-                    className="flex min-h-8 items-center gap-1 text-xs font-semibold text-olive"
-                    onClick={() => setAddLora(true)}
-                  >
-                    <Plus size={14} /> 추가
-                  </button>
-                </div>
-                {s.loras.length ? (
-                  <div className="flex flex-col gap-2.5">
-                    {s.loras.map((l, i) => (
-                      <div key={i} className="rounded-lg bg-paper p-3">
-                        <div className="mb-2 flex items-center justify-between gap-2">
-                          <p className="min-w-0 truncate text-xs font-semibold">{l.name}</p>
-                          <IconButton
-                            icon={Trash2}
-                            danger
-                            className="-my-1.5 -mr-1"
-                            label={`LoRA ${i + 1} 제거`}
-                            onClick={() => patch({ loras: s.loras.filter((_, idx) => idx !== i) })}
-                          />
-                        </div>
-                        {!loras.includes(l.name) && (
-                          <p role="status" className="mb-2 text-xs text-red-700">
-                            현재 계열과 다른 LoRA예요 | 이 계열에 맞는 LoRA를 선택해 주세요
-                          </p>
-                        )}
-                        <div
-                          className={`grid gap-3 ${s.architecture === 'flux' ? 'grid-cols-2' : 'grid-cols-1'}`}
-                        >
-                          <Slider
-                            label={`LoRA ${i + 1} 모델 강도`}
-                            value={l.model}
-                            onChange={(model) =>
-                              patch({
-                                loras: s.loras.map((v, idx) => (idx === i ? { ...v, model } : v)),
-                              })
-                            }
-                          />
-                          {s.architecture === 'flux' && (
-                            <Slider
-                              label={`LoRA ${i + 1} CLIP 강도`}
-                              value={l.clip}
-                              onChange={(clip) =>
-                                patch({
-                                  loras: s.loras.map((v, idx) => (idx === i ? { ...v, clip } : v)),
-                                })
-                              }
-                            />
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <button
-                    className="flex min-h-12 w-full items-center gap-3 rounded-lg border border-dashed border-line p-3 text-left"
-                    onClick={() => setAddLora(true)}
-                  >
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-stone">
-                      <Plus size={16} className="text-muted" />
-                    </span>
-                    <span>
-                      <span className="block text-xs font-medium">원하는 스타일을 더해 보세요</span>
-                      <span className="mt-0.5 block text-2xs text-muted">
-                        여러 LoRA와 강도를 자유롭게 조합해요
-                      </span>
-                    </span>
-                  </button>
+        <div
+          role="group"
+          aria-label="생성 작업"
+          className="grid grid-cols-3 gap-1 rounded-xl border border-line bg-paper p-1"
+        >
+          {createTasks.map(({ id, label }) => (
+            <label key={id} className="min-w-0 cursor-pointer">
+              <input
+                type="radio"
+                name="create-task"
+                className="peer sr-only"
+                checked={task === id}
+                onClick={() => {
+                  if (task === id) selectTask(id);
+                }}
+                onChange={() => {
+                  if (task !== id) selectTask(id);
+                }}
+              />
+              <span className="grid min-h-10 place-items-center rounded-lg px-1 text-center text-xs font-semibold peer-checked:bg-olive peer-checked:text-white peer-focus-visible:outline-2 peer-focus-visible:outline-offset-1 peer-focus-visible:outline-olive">
+                {label}
+              </span>
+            </label>
+          ))}
+        </div>
+        <ModelPanel />
+        <StartPanel>
+          <div className={`grid items-end gap-2.5 ${video ? 'grid-cols-2' : 'grid-cols-1'}`}>
+            <Field label="비율">
+              <SelectControl
+                aria-label="비율"
+                value={ratioValue}
+                onChange={(e) => {
+                  const found = ratios.find((r) => `${r.w}x${r.h}` === e.target.value);
+                  if (found) patch({ width: found.w, height: found.h });
+                }}
+              >
+                {ratios.map((r) => (
+                  <option key={`${r.w}x${r.h}`} value={`${r.w}x${r.h}`}>
+                    {r.name} ({r.ratio})
+                  </option>
+                ))}
+                {!currentRatio && (
+                  <option value="custom" disabled>
+                    직접 설정
+                  </option>
                 )}
-              </div>
-            </details>
-          </ModelPanel>
-        </fieldset>
-        <StartPanel />
+              </SelectControl>
+            </Field>
+            {video && profile.videoControls && (
+              <Numeric
+                label="길이 (초)"
+                value={videoOptions(s).seconds}
+                onChange={(seconds) => patch({ seconds })}
+                min={profile.videoControls.min}
+                max={profile.videoControls.max}
+                step={0.5}
+              />
+            )}
+          </div>
+          {!profile.automatic && <CreateLoras />}
+        </StartPanel>
         <fieldset className="flex min-w-0 flex-col gap-3.5 disabled:opacity-45">
           <Section
             title="프롬프트"
@@ -311,28 +265,7 @@ export default function Create() {
             )}
           </Section>
           <Section title="상세 설정" icon={video ? Film : SlidersHorizontal}>
-            <div className="grid grid-cols-1 items-end gap-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
-              <Field label="비율">
-                <SelectControl
-                  aria-label="비율"
-                  value={ratioValue}
-                  onChange={(e) => {
-                    const found = ratios.find((r) => `${r.w}x${r.h}` === e.target.value);
-                    if (found) patch({ width: found.w, height: found.h });
-                  }}
-                >
-                  {ratios.map((r) => (
-                    <option key={r.ratio} value={`${r.w}x${r.h}`}>
-                      {r.name} ({r.ratio})
-                    </option>
-                  ))}
-                  {!currentRatio && (
-                    <option value="custom" disabled>
-                      직접 설정
-                    </option>
-                  )}
-                </SelectControl>
-              </Field>
+            <div>
               <div
                 data-ui-audit-row
                 className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end gap-1.5"
@@ -360,15 +293,13 @@ export default function Create() {
               </div>
             </div>
             {(referenceAttached || s.editSource) &&
-              (!video || !s.firstFrame) &&
+              !video &&
               (referenceStrengthSupported ? (
                 <div className="mt-3">
                   <Numeric
                     label="참조 이미지 강도"
-                    value={video ? (s.frameStrength ?? 1) : (s.referenceStrength ?? 0.65)}
-                    onChange={(value) =>
-                      patch(video ? { frameStrength: value } : { referenceStrength: value })
-                    }
+                    value={s.referenceStrength ?? 0.65}
+                    onChange={(referenceStrength) => patch({ referenceStrength })}
                     min={0}
                     max={1}
                     step={0.05}
@@ -390,7 +321,6 @@ export default function Create() {
       <aside className="min-w-0 lg:sticky lg:top-0 lg:w-[37%] lg:self-start">
         <PreviewPanel />
       </aside>
-      <LoraPicker open={addLora} onClose={() => setAddLora(false)} />
     </div>
   );
 }
@@ -398,47 +328,23 @@ const FINISH_REFINES = [
   { value: 0.2, label: '약하게', hint: '얼굴과 형태를 거의 그대로 두고 질감만 다듬어요' },
   { value: 0.35, label: '보통', hint: '피부결, 머리카락, 눈동자 같은 디테일을 새로 그려요' },
 ];
-// Image families: the photo being edited, and the high-quality finish.
+// High-quality finish controls for image families.
 function ImageExtras() {
   const {
     settings: s,
     setSettings,
     info,
-    connection,
   } = useStudioSelector((state) => ({
     settings: state.settings,
     setSettings: state.setSettings,
     info: state.info,
-    connection: state.connection,
   }));
   const patch = (v: Partial<Generation>) => setSettings((prev) => ({ ...prev, ...v }));
   const models = options(info, 'UpscaleModelLoader', 'model_name');
   const model = preferredUpscaleModel(models);
   const finish = s.finish;
-  const editing = s.architecture === 'qwen21' && s.editSource;
   return (
     <div className="mt-3 flex flex-col gap-2.5">
-      {editing && s.editSource && (
-        <div className="flex min-w-0 items-center gap-2.5 rounded-lg bg-paper p-2">
-          <img
-            src={imageUrl(connection.base, s.editSource)}
-            alt="고칠 사진"
-            className="h-12 w-12 shrink-0 rounded-md bg-stone object-cover"
-          />
-          <span className="min-w-0 flex-1 text-xs">
-            <span className="block font-semibold">사진 고치기</span>
-            <span className="block truncate text-2xs text-muted">
-              프롬프트대로 이 사진을 바꿔요
-            </span>
-          </span>
-          <IconButton
-            icon={X}
-            label="사진 고치기 해제"
-            className="shrink-0"
-            onClick={() => patch({ editSource: undefined })}
-          />
-        </div>
-      )}
       <div className="flex flex-col gap-2.5 rounded-lg border border-line p-2.5">
         <label className="flex min-h-7 items-center justify-between gap-2.5 text-xs font-medium">
           <span>고화질 마무리</span>
@@ -497,10 +403,12 @@ function VideoSettings() {
     settings: s,
     setSettings,
     uploadFirstFrame,
+    referenceAttached,
   } = useStudioSelector((state) => ({
     settings: state.settings,
     setSettings: state.setSettings,
     uploadFirstFrame: state.uploadFirstFrame,
+    referenceAttached: state.referenceAttached,
   }));
   const [uploading, setUploading] = useState(false);
   const patch = (v: Partial<Generation>) => setSettings((prev) => ({ ...prev, ...v }));
@@ -522,18 +430,7 @@ function VideoSettings() {
   return (
     <div className="mt-3.5 flex flex-col gap-3 border-t border-line pt-3.5">
       <div className="flex flex-col gap-1.5">
-        <div
-          data-ui-audit-row
-          className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-end gap-2.5"
-        >
-          <Numeric
-            label="길이 (초)"
-            value={seconds}
-            onChange={(seconds) => patch({ seconds })}
-            min={controls.min}
-            max={controls.max}
-            step={0.5}
-          />
+        <div className="max-w-[14rem]">
           <Field label="FPS">
             <SelectControl
               aria-label="FPS"
@@ -589,68 +486,73 @@ function VideoSettings() {
           />
         </label>
       )}
-      <Field label={reference ? '참조 이미지 (선택)' : '첫 프레임 (선택)'}>
-        {s.firstFrame ? (
-          <div className="flex min-w-0 flex-col gap-2.5 rounded-lg bg-paper p-2.5">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <img
-                src={imageUrl(s.firstFrame.base, s.firstFrame.image)}
-                alt={reference ? '참조 이미지' : '첫 프레임 이미지'}
-                className="h-14 w-14 shrink-0 rounded-md bg-stone object-cover"
-              />
-              <span className="min-w-0 flex-1 truncate text-xs" title={s.firstFrame.image.filename}>
-                {s.firstFrame.image.filename}
-              </span>
-              <IconButton
-                icon={X}
-                label={reference ? '참조 이미지 해제' : '첫 프레임 해제'}
-                className="shrink-0"
-                onClick={() => patch({ firstFrame: null })}
-              />
+      {!s.createTask && !referenceAttached && (
+        <Field label={reference ? '참조 이미지 (선택)' : '첫 프레임 (선택)'}>
+          {s.firstFrame ? (
+            <div className="flex min-w-0 flex-col gap-2.5 rounded-lg bg-paper p-2.5">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <img
+                  src={imageUrl(s.firstFrame.base, s.firstFrame.image)}
+                  alt={reference ? '참조 이미지' : '첫 프레임 이미지'}
+                  className="h-14 w-14 shrink-0 rounded-md bg-stone object-cover"
+                />
+                <span
+                  className="min-w-0 flex-1 truncate text-xs"
+                  title={s.firstFrame.image.filename}
+                >
+                  {s.firstFrame.image.filename}
+                </span>
+                <IconButton
+                  icon={X}
+                  label={reference ? '참조 이미지 해제' : '첫 프레임 해제'}
+                  className="shrink-0"
+                  onClick={() => patch({ firstFrame: null })}
+                />
+              </div>
             </div>
-            {controls.frameStrength && (
-              <Numeric
-                label="첫 프레임 강도"
-                value={frameStrength}
-                onChange={(frameStrength) => patch({ frameStrength })}
-                min={0}
-                max={1}
-                step={0.05}
-                help="1이면 첫 프레임을 그대로 유지하고, 낮출수록 프롬프트에 맞게 다시 그려요."
+          ) : (
+            <label
+              className={`flex min-h-12 w-full cursor-pointer items-center gap-3 rounded-lg border border-dashed border-line p-3 text-left ${uploading ? 'opacity-60' : ''}`}
+            >
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-stone">
+                {uploading ? <Spinner /> : <Upload size={16} className="text-muted" />}
+              </span>
+              <span>
+                <span className="block text-xs font-medium">
+                  {reference ? '영상에 사용할 참조 이미지' : '이미지에서 영상 시작하기'}
+                </span>
+                <span className="mt-0.5 block text-2xs text-muted">
+                  JPG, PNG, WebP 최대 20MB | 설정한 비율로 가운데를 잘라요
+                </span>
+              </span>
+              <input
+                type="file"
+                aria-label={reference ? '참조 이미지 선택' : '첫 프레임 이미지 선택'}
+                accept="image/jpeg,image/png,image/webp"
+                className="sr-only"
+                disabled={uploading}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  void upload(file, 'firstFrame');
+                }}
               />
-            )}
-          </div>
-        ) : (
-          <label
-            className={`flex min-h-12 w-full cursor-pointer items-center gap-3 rounded-lg border border-dashed border-line p-3 text-left ${uploading ? 'opacity-60' : ''}`}
-          >
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-stone">
-              {uploading ? <Spinner /> : <Upload size={16} className="text-muted" />}
-            </span>
-            <span>
-              <span className="block text-xs font-medium">
-                {reference ? '영상에 사용할 참조 이미지' : '이미지에서 영상 시작하기'}
-              </span>
-              <span className="mt-0.5 block text-2xs text-muted">
-                JPG, PNG, WebP 최대 20MB | 설정한 비율로 가운데를 잘라요
-              </span>
-            </span>
-            <input
-              type="file"
-              aria-label={reference ? '참조 이미지 선택' : '첫 프레임 이미지 선택'}
-              accept="image/jpeg,image/png,image/webp"
-              className="sr-only"
-              disabled={uploading}
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                e.target.value = '';
-                void upload(file, 'firstFrame');
-              }}
-            />
-          </label>
-        )}
-      </Field>
-      {s.firstFrame && controls.identity && (
+            </label>
+          )}
+        </Field>
+      )}
+      {(s.firstFrame || referenceAttached) && controls.frameStrength && (
+        <Numeric
+          label="첫 프레임 강도"
+          value={frameStrength}
+          onChange={(frameStrength) => patch({ frameStrength })}
+          min={0}
+          max={1}
+          step={0.05}
+          help="1이면 첫 프레임을 그대로 유지하고, 낮출수록 프롬프트에 맞게 다시 그려요."
+        />
+      )}
+      {(s.firstFrame || referenceAttached) && controls.identity && (
         <div className="flex flex-col gap-2.5 rounded-lg border border-line p-2.5">
           <label className="flex min-h-7 items-center justify-between gap-2.5 text-xs font-medium">
             <span>

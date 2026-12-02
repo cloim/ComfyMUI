@@ -11,23 +11,49 @@ import {
   type LoraItem,
 } from '../lora-manager';
 import { Modal } from './ui';
+import { useDatabaseState } from '../db-state';
 
-export function LoraPicker({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { connection, settings, setSettings, info, familyAssignments, notify } = useStudioSelector(
-    (s) => ({
+export type LoraFilter = 'all' | 'recent' | 'favorites';
+const views = [
+  ['all', '전체'],
+  ['recent', '최근'],
+  ['favorites', '즐겨찾기'],
+] as const;
+
+export function LoraPicker({
+  open,
+  onClose,
+  initialFilter = 'all',
+}: {
+  open: boolean;
+  onClose: () => void;
+  initialFilter?: LoraFilter;
+}) {
+  const { connection, settings, setSettings, info, familyAssignments, notify, jobs } =
+    useStudioSelector((s) => ({
       connection: s.connection,
       settings: s.settings,
       setSettings: s.setSettings,
       info: s.info,
       familyAssignments: s.familyAssignments,
       notify: s.notify,
-    }),
-  );
+      jobs: s.jobs,
+    }));
   const [items, setItems] = useState<LoraItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
   const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState(initialFilter);
+  const [recentSelections, setRecentSelections] = useDatabaseState<Record<string, string[]>>(
+    'cm-recent-loras',
+    {},
+  );
   const [retry, setRetry] = useState(0);
+
+  useEffect(() => {
+    if (!open) return;
+    setFilter(initialFilter);
+  }, [open, initialFilter]);
 
   useEffect(() => {
     if (!open) return;
@@ -67,26 +93,40 @@ export function LoraPicker({ open, onClose }: { open: boolean; onClose: () => vo
   );
   const metadata = new Map(items.map((item) => [resolveComfyLoraName(item, allNames), item]));
   const available = names.filter((name) => !settings.loras.some((lora) => lora.name === name));
+  const recent = [
+    ...new Set([
+      ...(recentSelections[connection.base] || []),
+      ...jobs
+        .filter((j) => j.base === connection.base && j.status === 'complete')
+        .flatMap((j) => j.settings.loras.map((lora) => lora.name)),
+    ]),
+  ];
   const query = search.trim().toLowerCase();
   const visible = available.filter((name) => {
     const item = metadata.get(name);
+    if (filter === 'favorites' && !item?.favorite) return false;
+    if (filter === 'recent' && !recent.includes(name)) return false;
     return `${name} ${item?.model_name || ''} ${(item?.tags || []).join(' ')}`
       .toLowerCase()
       .includes(query);
   });
   const sortedVisible = useMemo(() => {
     return [...visible].sort((aName, bName) => {
+      if (filter === 'recent') return recent.indexOf(aName) - recent.indexOf(bName);
       const itemA = metadata.get(aName);
       const itemB = metadata.get(bName);
       const baseA = (itemA?.base_model || 'Unknown').trim();
       const baseB = (itemB?.base_model || 'Unknown').trim();
-      const baseCompare = baseA.localeCompare(baseB, undefined, { numeric: true, sensitivity: 'base' });
+      const baseCompare = baseA.localeCompare(baseB, undefined, {
+        numeric: true,
+        sensitivity: 'base',
+      });
       if (baseCompare !== 0) return baseCompare;
       const displayA = (itemA?.model_name || aName).trim();
       const displayB = (itemB?.model_name || bName).trim();
       return displayA.localeCompare(displayB, undefined, { numeric: true, sensitivity: 'base' });
     });
-  }, [visible, metadata]);
+  }, [visible, metadata, filter, recent]);
 
   function choose(name: string) {
     if (settings.loras.length >= 20) {
@@ -100,6 +140,13 @@ export function LoraPicker({ open, onClose }: { open: boolean; onClose: () => vo
         loras: [...prev.loras, { name, model: 0.8, clip: prev.architecture === 'flux' ? 0.8 : 0 }],
       };
     });
+    setRecentSelections((prev) => ({
+      ...prev,
+      [connection.base]: [
+        name,
+        ...(prev[connection.base] || []).filter((item) => item !== name),
+      ].slice(0, 50),
+    }));
     onClose();
   }
 
@@ -124,6 +171,19 @@ export function LoraPicker({ open, onClose }: { open: boolean; onClose: () => vo
               value={search}
               onChange={(event) => setSearch(event.target.value)}
             />
+          </div>
+          <div role="group" aria-label="LoRA 목록" className="mt-2 flex flex-wrap gap-1.5">
+            {views.map(([id, label]) => (
+              <button
+                type="button"
+                key={id}
+                aria-pressed={filter === id}
+                className={filter === id ? 'btn-primary' : 'btn-secondary'}
+                onClick={() => setFilter(id)}
+              >
+                {label}
+              </button>
+            ))}
           </div>
         </div>
         {error && (
@@ -179,9 +239,13 @@ export function LoraPicker({ open, onClose }: { open: boolean; onClose: () => vo
             <p>
               {query
                 ? '검색어에 맞는 LoRA를 찾아보세요'
-                : names.length
-                  ? '현재 계열의 LoRA를 모두 추가했어요'
-                  : '현재 계열의 LoRA를 설치한 뒤 목록을 새로고침해 주세요'}
+                : filter === 'favorites'
+                  ? '추가할 즐겨찾기 LoRA가 없어요'
+                  : filter === 'recent'
+                    ? '추가할 최근 LoRA가 없어요'
+                    : names.length
+                      ? '현재 계열의 LoRA를 모두 추가했어요'
+                      : '현재 계열의 LoRA를 설치한 뒤 목록을 새로고침해 주세요'}
             </p>
             {query && (
               <button type="button" className="btn-secondary" onClick={() => setSearch('')}>

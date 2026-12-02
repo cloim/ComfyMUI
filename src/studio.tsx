@@ -27,6 +27,7 @@ import {
   type DefaultPrompts,
   type PromptAssembleElement,
   type Generation,
+  type CreateTask,
   type ImageRef,
   type Job,
   reorderQueue,
@@ -48,7 +49,7 @@ import {
   type HistoryItem,
 } from './api';
 import { startConnection } from './connection';
-import { fitVideoSize, videoOptions } from './ltx';
+import { videoOptions } from './ltx';
 import { fitH3ErosTurboSize, isH3ErosTurbo } from './h3';
 import { generationProfile, replaceAutomaticProfiles } from './generation-profiles';
 import type { AutomaticProfileStatus } from './automatic-profile';
@@ -56,11 +57,21 @@ import {
   assistEncoder,
   assistInstruction,
   buildAssistWorkflow,
+  keepsExplicitExclusions,
+  limitPhotoSize,
   NO_TEXT_ENCODER,
   runAssist,
   type AssistMode,
 } from './assist';
 import { fetchLoraList, extractLoraTriggerWords } from './lora-manager';
+import {
+  acceptsCreateTask,
+  createPromptKey,
+  createSource,
+  createTask,
+  type CreateAttachment,
+  type CreatePrompt,
+} from './create-task';
 import {
   catalog,
   selectedEntry,
@@ -107,12 +118,29 @@ function useStudioState() {
     DEFAULT_PROMPT_ASSEMBLE[0]?.id || '',
   );
   const [modelOrder, setModelOrder] = useDatabaseState<string[]>('cm-model-order', []);
-  const [createAttachment, setCreateAttachment] = useDatabaseState<{
-    id: string;
-    name: string;
-    type: string;
-    lastModified: number;
-  } | null>('cm-create-attachment', null);
+  const [imageAttachment, setImageAttachment] = useDatabaseState<CreateAttachment | null>(
+    'cm-create-attachment',
+    null,
+  );
+  const [editAttachment, setEditAttachment] = useDatabaseState<CreateAttachment | null>(
+    'cm-create-edit-attachment',
+    null,
+  );
+  const [videoAttachment, setVideoAttachment] = useDatabaseState<CreateAttachment | null>(
+    'cm-create-video-attachment',
+    null,
+  );
+  const [imageIdea, setImageIdea] = useDatabaseState('cm-create-idea', '');
+  const [editIdea, setEditIdea] = useDatabaseState('cm-create-edit-idea', '');
+  const [videoIdea, setVideoIdea] = useDatabaseState('cm-create-video-idea', '');
+  const [createPrompts, setCreatePrompts] = useDatabaseState<
+    Partial<Record<CreateTask, CreatePrompt>>
+  >('cm-create-prompts', {});
+  const [taskSettings, setTaskSettings] = useDatabaseState<Partial<Record<CreateTask, Generation>>>(
+    'cm-create-task-settings',
+    {},
+  );
+  const [createFocus, setCreateFocus] = useState(false);
   const [settings, setSettings] = useDatabaseState<Generation>(
     'cm-settings',
     {
@@ -122,9 +150,27 @@ function useStudioState() {
     },
     { migrate: migrateGenerationSettings },
   );
-  // Work that finishes later (the prompt helper) applies its result to the latest settings.
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const task = createTask(settings);
+  const draftTask = settings.createTask ? task : 'image';
+  const createIdea = { image: imageIdea, edit: editIdea, video: videoIdea }[draftTask];
+  const createAttachment = {
+    image: imageAttachment,
+    edit: editAttachment,
+    video: videoAttachment,
+  }[draftTask];
+  function setIdeaForTask(kind: CreateTask, value: string) {
+    ({ image: setImageIdea, edit: setEditIdea, video: setVideoIdea })[kind](value);
+  }
+  function setAttachmentForTask(kind: CreateTask, value: CreateAttachment | null) {
+    ({ image: setImageAttachment, edit: setEditAttachment, video: setVideoAttachment })[kind](
+      value,
+    );
+  }
+  function setCreatePrompt(kind: CreateTask, value: CreatePrompt | undefined) {
+    setCreatePrompts((prev) => ({ ...prev, [kind]: value }));
+  }
   const [familyAssignments, setFamilyAssignments] = useDatabaseState<FamilyAssignments>(
     'cm-asset-families',
     {},
@@ -342,7 +388,9 @@ function useStudioState() {
     if (!info) return;
     setSettings((s) => {
       if (s.workflow) return s;
-      const list = catalog(info, familyAssignments, modelOrder);
+      const list = catalog(info, familyAssignments, modelOrder).filter(
+        (e) => !s.createTask || acceptsCreateTask(e.family, s.createTask),
+      );
       const current = list.find(
         (e) =>
           e.name === s.model &&
@@ -605,6 +653,7 @@ function useStudioState() {
     input: Generation,
     isBatch = false,
     scenario?: Job['scenario'],
+    updateSettings = true,
   ): Promise<boolean> {
     if (!online) {
       notify('네트워크 연결 후 다시 생성해 주세요');
@@ -626,6 +675,16 @@ function useStudioState() {
     }
     const video = !snapshot.workflow && !snapshot.upscale && isVideoFamily(snapshot.architecture);
     if (
+      !video &&
+      snapshot.editSource &&
+      snapshot.editSourceBase &&
+      snapshot.editSourceBase !== connection.base &&
+      !snapshot.upscale
+    ) {
+      notify('원본이 저장된 ComfyUI 서버에 연결하거나 다른 이미지를 선택해 주세요');
+      return false;
+    }
+    if (
       video &&
       [snapshot.firstFrame, snapshot.identityImage].some(
         (ref) => ref && ref.base !== connection.base,
@@ -646,7 +705,8 @@ function useStudioState() {
       notify((e as Error).message);
       return false;
     }
-    if (!snapshot.upscale && !isBatch && !scenario) setSettings(reusableSettings(snapshot));
+    if (updateSettings && !snapshot.upscale && !isBatch && !scenario)
+      setSettings(reusableSettings(snapshot));
     setLivePreviewUrl('');
     lastPreviewAt.current = 0;
     const job: Job = {
@@ -691,12 +751,12 @@ function useStudioState() {
     }
   }
 
-  async function generate(input = settings, scenario?: Job['scenario']) {
+  async function generate(input = settings, scenario?: Job['scenario'], updateSettings = true) {
     if (submitLock.current) return false;
     submitLock.current = true;
     setBusy(true);
     try {
-      const ok = await submitSingleJob(input, false, scenario);
+      const ok = await submitSingleJob(input, false, scenario, updateSettings);
       if (ok && !scenario) {
         notify('생성 요청을 서버에 보냈어요');
       }
@@ -726,183 +786,302 @@ function useStudioState() {
     }
   }
 
-  // The prompt helper reads the idea, and the photo when there is one, with the text
-  // encoder chosen in Settings > AI (in ComfyUI) and writes the prompt. It also switches to the model the mode
-  // follows the selected model, with an optional photo as its reference.
-  async function writeWithAssist({
-    idea,
-    photo,
-    count = 1,
-    signal,
-  }: {
-    idea: string;
-    photo?: { file: File; width: number; height: number };
-    count?: number;
-    signal?: AbortSignal;
-  }): Promise<boolean> {
-    if (connectionState !== 'connected') {
-      notify('ComfyUI 서버 연결을 확인해 주세요');
-      return false;
-    }
-    const encoder = assistEncoder(info, textEncoder);
-    if (!encoder && !settingsRef.current.architecture.startsWith('auto:')) {
-      notify(NO_TEXT_ENCODER);
-      return false;
-    }
-    const start = settingsRef.current;
-    const entry = selectedEntry(start, info, familyAssignments);
-    if (!entry || entry.family !== start.architecture) {
-      notify('생성할 모델을 선택해 주세요');
-      return false;
-    }
-    const videoFrame =
-      !photo && isVideoFamily(entry.family) && start.firstFrame?.image.type === 'output'
-        ? start.firstFrame
-        : undefined;
-    if (videoFrame && videoFrame.base !== connection.base) {
-      notify('첫 프레임 이미지가 저장된 ComfyUI 서버에 연결하거나 다른 이미지를 선택해 주세요');
-      return false;
-    }
-    const mode: AssistMode = !photo && !videoFrame
-      ? 'write'
-      : isVideoFamily(entry.family)
-        ? 'motion'
-        : entry.family === 'qwen21'
-          ? 'edit'
-          : 'remake';
-    const automatic = generationProfile(entry.family).automatic;
-    if (automatic && (photo || videoFrame) && !automatic.bindings.some((b) => b.key === 'photo')) {
-      notify('이 모델의 공식 템플릿은 사진을 해제하면 만들 수 있어요');
-      return false;
-    }
-    try {
-      const image = photo
-        ? await uploadImage(connection.base, photo.file, 'assist', newId())
-        : videoFrame?.image;
-      // Character LoRAs keep their trigger words in the prompt.
-      let triggers: string[] = [];
-      if (mode !== 'edit' && start.loras.length && entry.family === start.architecture) {
-        try {
-          const { items } = await fetchLoraList(connection.base, { page: 1, pageSize: 100 });
-          const names = options(info, 'LoraLoaderModelOnly', 'lora_name').concat(
-            options(info, 'LoraLoader', 'lora_name'),
-          );
-          triggers = [
-            ...new Set(start.loras.flatMap((l) => extractLoraTriggerWords(l.name, items, names))),
-          ];
-        } catch {
-          /* LoRA Manager is optional; the prompt is written without trigger words. */
-        }
-      }
-      const instruction = assistInstruction({
-        mode,
-        idea,
-        family: entry.family,
-        referenceVideo: entry.family === 'minimax_h3' && /ref2v/i.test(entry.name),
-        triggers,
-        audio: isVideoFamily(entry.family) && videoOptions(start).audio,
-      });
-      const text = encoder
-        ? await runAssist(connection.base, buildAssistWorkflow(encoder, instruction, mode, image), {
-            signal,
-          })
-        : idea.trim();
-      const next: Generation = { ...start, workflow: null, upscale: null, positive: text };
-      if (signal?.aborted) throw new DOMException('요청을 취소했어요', 'AbortError');
-      if (photo && !isVideoFamily(entry.family))
-        next.referenceStrength = start.referenceStrength ?? 0.65;
-      delete next.editReferences;
-      delete next.firstFrame;
-      if (!videoFrame) delete next.identityImage;
-      if (!photo && !videoFrame) next.identityLock = false;
-      if ((mode === 'edit' || mode === 'remake') && image) next.editSource = image;
-      else delete next.editSource;
-      if (automatic && image && mode === 'remake') next.editSource = image;
-      if (mode === 'motion' && image) {
-        next.firstFrame = videoFrame ?? { base: connection.base, image };
-      }
-      setSettings(next);
-      const multiple = generationProfile(entry.family).multiple;
-      const requestSettings = photo
-        ? {
-            ...next,
-            width: Math.max(64, Math.round(next.width / multiple) * multiple),
-            height: Math.max(64, Math.round(next.height / multiple) * multiple),
-          }
-        : next;
-      if (count <= 1) return await generate(requestSettings);
-      await enqueueBatch(count, requestSettings);
-      return true;
-    } catch (error) {
-      if ((error as Error).name !== 'AbortError') notify((error as Error).message);
-      return false;
-    }
-  }
-
-  // The create button's work (writing the prompt, then sending the generation) belongs to
-  // the app, not to the create screen, so moving to another screen does not cancel it.
-  // Only "준비 취소" stops it.
   const [preparing, setPreparing] = useState(false);
+  const [prepareError, setPrepareError] = useState<{
+    task: CreateTask;
+    message: string;
+    preview: boolean;
+  }>();
   const prepareAbort = useRef<AbortController | null>(null);
+
+  // This work belongs to the studio so it survives navigation from the create screen.
   async function startCreate({
-    assist,
     idea,
     photo,
+    attachmentId,
     count = 1,
+    preview = false,
   }: {
-    assist: boolean;
     idea: string;
-    photo?: { file: File; width: number; height: number };
+    photo?: File;
+    attachmentId?: string;
     count?: number;
+    preview?: boolean;
   }) {
-    if (prepareAbort.current) return false;
+    if (prepareAbort.current || submitLock.current) return false;
+    const start = settingsRef.current;
+    const kind = createTask(start);
+    const base = connection.base;
+    const source = photo ? undefined : createSource(start, base);
+    const key = createPromptKey(start, idea, base, attachmentId);
+    const candidate = createPrompts[kind]?.key === key ? createPrompts[kind] : undefined;
     const controller = new AbortController();
+    const { signal } = controller;
     prepareAbort.current = controller;
     setPreparing(true);
+    setPrepareError(undefined);
+
     try {
-      if (!assist) return count > 1 ? (await enqueueBatch(count), true) : await generate();
-      return await writeWithAssist({ idea, photo, count, signal: controller.signal });
+      if (connectionState !== 'connected') throw new Error('ComfyUI 서버 연결을 확인해 주세요');
+      const entry = selectedEntry(start, info, familyAssignments);
+      if (!entry) throw new Error('생성할 모델을 선택해 주세요');
+      if ((kind === 'edit' || start.createTask === 'video') && !photo && !source)
+        throw new Error(
+          kind === 'edit' ? '편집할 원본을 선택해 주세요' : '첫 프레임을 선택해 주세요',
+        );
+      if (source && source.base !== base)
+        throw new Error('원본이 저장된 ComfyUI 서버에 연결하거나 다른 이미지를 선택해 주세요');
+
+      const automatic = generationProfile(entry.family).automatic;
+      if (automatic && (photo || source) && !automatic.bindings.some((b) => b.key === 'photo'))
+        throw new Error('이 모델의 템플릿은 사진 입력을 지원하지 않아요');
+
+      const convert = preview || (!candidate && Boolean(idea.trim() || (photo && !source)));
+      const encoder = convert ? assistEncoder(info, textEncoder) : null;
+      if (convert && !encoder) throw new Error(NO_TEXT_ENCODER);
+
+      const image = photo
+        ? (candidate?.uploaded ?? (await uploadImage(base, photo, 'assist', newId(), signal)))
+        : source?.image;
+      signal.throwIfAborted();
+
+      const mode: AssistMode = !image
+        ? 'write'
+        : kind === 'video'
+          ? 'motion'
+          : kind === 'edit' || entry.family === 'qwen21'
+            ? 'edit'
+            : 'remake';
+      const video = kind === 'video' ? videoOptions(start) : undefined;
+      let text = candidate?.text ?? start.positive;
+      if (encoder) {
+        const activeLoras = start.loras.filter((lora) => lora.model || lora.clip);
+        const names = options(info, 'LoraLoaderModelOnly', 'lora_name').concat(
+          options(info, 'LoraLoader', 'lora_name'),
+        );
+        const metadata = await Promise.all(
+          activeLoras.map(async (lora) => {
+            const name = lora.name.replaceAll('\\', '/').split('/').pop() || lora.name;
+            try {
+              return (await fetchLoraList(base, { search: name.replace(/\.[^.]+$/, '') }, signal))
+                .items;
+            } catch {
+              return [];
+            }
+          }),
+        );
+        signal.throwIfAborted();
+        const triggers = [
+          ...new Set(
+            activeLoras.flatMap((lora, i) =>
+              extractLoraTriggerWords(lora.name, metadata[i], names),
+            ),
+          ),
+        ];
+        const instruction = assistInstruction({
+          mode,
+          idea,
+          family: entry.family,
+          model: entry.name,
+          loras: activeLoras,
+          canvas: { width: start.width, height: start.height, seconds: video?.seconds },
+          referenceVideo: entry.family === 'minimax_h3' && /ref2v/i.test(entry.name),
+          triggers,
+          audio: video?.audio && (!automatic || automatic.assets.audioVae.length > 0),
+        });
+        const write = (prompt: string) =>
+          runAssist(base, buildAssistWorkflow(encoder, prompt, mode, image), { signal });
+        text = await write(instruction);
+        if (!keepsExplicitExclusions(idea, text)) {
+          text = await write(
+            instruction +
+              '\nThe prior draft omitted a prohibition. Read the request again and spell out every excluded item in a separate sentence.',
+          );
+          if (!keepsExplicitExclusions(idea, text))
+            throw new Error(
+              'AI가 제외 조건을 반영하지 못했어요. 다시 시도하거나 변환문을 직접 작성해 주세요.',
+            );
+        }
+        signal.throwIfAborted();
+      }
+      if (preview) {
+        setCreatePrompt(kind, { key, text, ...(photo && { uploaded: image }) });
+        return true;
+      }
+      if (!text.trim()) throw new Error('한국어 의도나 실행할 프롬프트를 입력해 주세요');
+      if (connectionRef.current.base !== base)
+        throw new Error('서버 연결이 변경됐어요. 연결을 확인하고 다시 시도해 주세요');
+
+      const next: Generation = {
+        ...start,
+        createTask: kind === 'image' && entry.family === 'qwen21' && image ? 'edit' : kind,
+        originalIntent: idea.trim() ? idea : undefined,
+        positive: text,
+        workflow: null,
+        upscale: null,
+      };
+      if (image && kind === 'video') next.firstFrame = { base, image };
+      if (kind === 'video') {
+        delete next.editSource;
+        delete next.editSourceBase;
+        delete next.editReferences;
+      } else {
+        delete next.firstFrame;
+        delete next.identityImage;
+        next.identityLock = false;
+      }
+      if (image && kind !== 'video') {
+        next.editSource = image;
+        next.editSourceBase = base;
+        if (photo || kind === 'edit') next.referenceStrength ??= 0.65;
+      }
+      if (photo && kind !== 'video') {
+        const multiple = generationProfile(entry.family).multiple;
+        next.width = Math.max(64, Math.round(next.width / multiple) * multiple);
+        next.height = Math.max(64, Math.round(next.height / multiple) * multiple);
+      }
+
+      const ok =
+        count > 1 ? await enqueueBatch(count, next, false) : await generate(next, undefined, false);
+      if (ok)
+        setSettings((current) => (current === start ? { ...current, positive: text } : current));
+      else if (encoder) setCreatePrompt(kind, { key, text, ...(photo && { uploaded: image }) });
+      return ok;
+    } catch (error) {
+      if (!signal.aborted) {
+        const message = (error as Error).message;
+        setPrepareError({ task: kind, message, preview });
+        notify(message);
+      }
+      return false;
     } finally {
-      if (prepareAbort.current === controller) prepareAbort.current = null;
+      prepareAbort.current = null;
       setPreparing(false);
     }
   }
+
   function cancelPreparing() {
     prepareAbort.current?.abort();
   }
 
-  // Starts a video from a generated image with an installed video model.
-  function startVideoFrom(job: Job) {
-    const image = job.images[0];
-    if (!image) return false;
-    const list = catalog(info, familyAssignments, modelOrder).filter((e) =>
-      isVideoFamily(e.family),
+  function settingsForTask(prev: Generation, kind: CreateTask, fromPhoto = false): Generation {
+    const list = catalog(info, familyAssignments, modelOrder).filter((entry) =>
+      acceptsCreateTask(entry.family, kind),
     );
-    const entry =
-      list.find((e) => e.name === settings.model && e.family === settings.architecture) || list[0];
-    if (!entry) {
-      notify('영상 모델이 없어요. 모델 메뉴에서 LTX 영상 모델을 설치하거나 계열을 지정해 주세요');
-      return false;
+    const match = list.find(
+      (entry) =>
+        entry.name === prev.model &&
+        entry.family === prev.architecture &&
+        entry.loader === prev.modelLoader,
+    );
+    const qwen = kind === 'edit' && list.find((entry) => entry.family === 'qwen21');
+    const entry = fromPhoto && qwen && prev.createTask !== 'edit' ? qwen : match || qwen || list[0];
+    const next = entry
+      ? selectModel(prev, entry, info, familyAssignments)
+      : {
+          ...prev,
+          architecture:
+            kind === 'video'
+              ? ('ltx2' as const)
+              : kind === 'edit'
+                ? ('qwen21' as const)
+                : ('flux' as const),
+          model: '',
+          loras: [],
+        };
+    return { ...next, createTask: kind, workflow: null, upscale: null, originalIntent: undefined };
+  }
+
+  function selectCreateTask(kind: CreateTask) {
+    const current = settingsRef.current;
+    if (current.createTask === kind) return;
+    const same = createTask(current) === kind;
+    if (same && !current.createTask && kind !== 'image') {
+      if (!{ edit: editIdea, video: videoIdea }[kind]) setIdeaForTask(kind, imageIdea);
+      if (!{ edit: editAttachment, video: videoAttachment }[kind])
+        setAttachmentForTask(kind, imageAttachment);
     }
-    // The clip keeps the image size; an upscaled image uses the size it was made at.
-    const source = baseSettings(job.settings);
-    const fit = isH3ErosTurbo(entry.family, entry.name) ? fitH3ErosTurboSize : fitVideoSize;
-    const size = fit(source.width, source.height);
-    // The clip starts from the image's own prompt; files without one keep the current prompt.
-    const { positive, negative } = job.settings;
-    setCreateAttachment(null);
-    setSettings((prev) => ({
-      ...selectModel(prev, entry, info, familyAssignments),
-      ...size,
-      ...(positive.trim() && { positive, negative }),
-      firstFrame: { base: job.base, image },
-    }));
-    notify(
-      positive.trim()
-        ? '이미지와 프롬프트로 영상 설정을 준비했어요'
-        : '이미지를 첫 프레임으로 영상 설정을 준비했어요',
-    );
+    if (!same) setTaskSettings((all) => ({ ...all, [createTask(current)]: current }));
+    setSettings((prev) => {
+      if (!same && taskSettings[kind]) return settingsForTask(taskSettings[kind], kind);
+      const next = settingsForTask(prev, kind, !same);
+      if (same) return next;
+      return {
+        ...next,
+        positive: '',
+        editSource: undefined,
+        editSourceBase: undefined,
+        editReferences: undefined,
+        firstFrame: null,
+        identityImage: null,
+        identityLock: false,
+      };
+    });
+  }
+
+  function sourceSize(s: Generation, width: number, height: number) {
+    if (isVideoFamily(s.architecture))
+      return isH3ErosTurbo(s.architecture, s.model)
+        ? fitH3ErosTurboSize(width, height)
+        : generationProfile(s.architecture).videoControls!.fit(width, height);
+    return limitPhotoSize(width, height);
+  }
+
+  function startFromImage(job: Job, kind: 'edit' | 'video', openTask = true) {
+    const image = job.images[0];
+    if (!image || job.video) return false;
+    const current = settingsRef.current;
+    const oldTask = createTask(current);
+    if (openTask && oldTask !== kind) setTaskSettings((all) => ({ ...all, [oldTask]: current }));
+    setAttachmentForTask(openTask ? kind : draftTask, null);
+    setSettings((prev) => {
+      const next = openTask
+        ? settingsForTask(oldTask === kind ? prev : (taskSettings[kind] ?? prev), kind, true)
+        : prev;
+      const { width, height } = baseSettings(job.settings);
+      const size = sourceSize(next, width, height);
+      return {
+        ...next,
+        ...size,
+        ...(openTask && {
+          positive: kind === 'video' ? job.settings.positive : '',
+          ...(kind === 'video' &&
+            job.settings.positive.trim() && { negative: job.settings.negative }),
+          identityImage: null,
+          identityLock: false,
+        }),
+        editSource: kind === 'edit' ? image : undefined,
+        editSourceBase: kind === 'edit' ? job.base : undefined,
+        editReferences: undefined,
+        firstFrame: kind === 'video' ? { base: job.base, image } : null,
+      };
+    });
+    setCreateFocus(true);
     return true;
+  }
+
+  function reuseCreateSettings(job: Job) {
+    const next = reusableSettings(job.settings);
+    if (next.editSource) next.editSourceBase ??= job.base;
+    const kind = createTask(next);
+    const current = settingsRef.current;
+    const oldTask = createTask(current);
+    if (oldTask !== kind) setTaskSettings((all) => ({ ...all, [oldTask]: current }));
+    next.createTask = kind === 'video' && !next.firstFrame ? undefined : kind;
+    next.random = false;
+    setAttachmentForTask(next.createTask ? kind : 'image', null);
+    setIdeaForTask(next.createTask ? kind : 'image', next.originalIntent ?? '');
+    setCreatePrompt(
+      kind,
+      next.originalIntent
+        ? {
+            key: createPromptKey(next, next.originalIntent, connection.base),
+            text: next.positive,
+          }
+        : undefined,
+    );
+    setSettings(next);
+    notify('생성 설정을 불러왔어요');
   }
 
   function removeFromQueue(id: string) {
@@ -942,8 +1121,8 @@ function useStudioState() {
     notify(`대기열의 ${pendingJobs.length}개 작업을 모두 취소했어요`);
   }
 
-  async function enqueueBatch(count: number, base = settings) {
-    if (submitLock.current) return;
+  async function enqueueBatch(count: number, base = settings, updateSettings = true) {
+    if (submitLock.current) return false;
     submitLock.current = true;
     setBusy(true);
     const validCount = Math.max(1, Math.round(count));
@@ -953,7 +1132,7 @@ function useStudioState() {
         const snap = structuredClone(base);
         if (snap.random && !snap.workflow) snap.seed = randomSeed();
         else if (!snap.workflow && i > 0) snap.seed = randomSeed();
-        const ok = await submitSingleJob(snap, i > 0);
+        const ok = await submitSingleJob(snap, i > 0, undefined, updateSettings);
         if (ok) {
           successCount++;
         } else {
@@ -963,6 +1142,7 @@ function useStudioState() {
       if (successCount > 0) {
         notify(`ComfyUI 서버 대기열에 ${successCount}건을 일괄 등록했어요`);
       }
+      return successCount > 0;
     } finally {
       submitLock.current = false;
       setBusy(false);
@@ -1374,7 +1554,13 @@ function useStudioState() {
     settings,
     setSettings,
     createAttachment,
-    setCreateAttachment,
+    setCreateAttachment: (value: CreateAttachment | null) => setAttachmentForTask(draftTask, value),
+    createIdea,
+    setCreateIdea: (value: string) => setIdeaForTask(draftTask, value),
+    createFocus,
+    setCreateFocus,
+    createPrompt: createPrompts[task],
+    setCreatePrompt: (value: CreatePrompt | undefined) => setCreatePrompt(task, value),
     defaultPrompts,
     setDefaultPrompts,
     promptAssemble,
@@ -1412,11 +1598,14 @@ function useStudioState() {
     socketState,
     generate,
     uploadFirstFrame,
-    writeWithAssist,
     startCreate,
     preparing,
+    prepareError: prepareError?.task === task ? prepareError : undefined,
     cancelPreparing,
-    startVideoFrom,
+    selectCreateTask,
+    startFromImage,
+    reuseCreateSettings,
+    sourceSize,
     checkSubmission,
     busy,
     active,

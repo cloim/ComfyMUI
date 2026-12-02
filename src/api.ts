@@ -180,6 +180,7 @@ export async function uploadImage(
   file: File,
   subfolder: string,
   id: string,
+  signal?: AbortSignal,
 ): Promise<ImageRef> {
   const extension = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[file.type];
   if (!extension || file.size > 20 * 1024 * 1024) {
@@ -192,7 +193,7 @@ export async function uploadImage(
   const uploaded = await request<{ name?: string; subfolder?: string; type?: string }>(
     base,
     '/upload/image',
-    { method: 'POST', body },
+    { method: 'POST', body, signal },
   );
   if (!uploaded.name || uploaded.type !== 'input')
     throw new Error('업로드한 이미지를 확인해 주세요');

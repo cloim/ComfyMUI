@@ -1052,7 +1052,9 @@ const mock = createServer(async (req, res) => {
             ? 'She slowly turns toward the camera as the light flickers.'
             : instruction.includes('Recreate the photo')
               ? 'Prompt: A woman by a rainy window, recreated in warm light.'
-              : 'A detailed mock prompt about a quiet harbor at dawn.';
+              : instruction.includes('배를 넣지 마세요')
+                ? 'A detailed mock prompt about a quiet harbor at dawn. No boats.'
+                : 'A detailed mock prompt about a quiet harbor at dawn.';
       return send({
         [id]: {
           outputs: { 4: { text: [text] } },

@@ -11,6 +11,7 @@ import {
   Share2,
   Trash2,
   Film,
+  Pencil,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { type Generation, type Job, jobFile as resultFile, reusableSettings } from '../domain';
@@ -47,7 +48,6 @@ export function Result({
   const [regenerating, setRegenerating] = useState(false);
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
   const {
-    setSettings,
     notify,
     cancel,
     generate,
@@ -62,7 +62,8 @@ export function Result({
     info,
     reconnect,
     checkSubmission,
-    startVideoFrom,
+    startFromImage,
+    reuseCreateSettings,
   } = useStudio();
   const [upscaling, setUpscaling] = useState(false);
   const [plan, setPlan] = useState<{
@@ -111,12 +112,28 @@ export function Result({
     : compact
       ? '4 / 3'
       : '3 / 4';
-  const reuse = () => {
-    if (job) {
-      setSettings(reusableSettings(job.settings));
-      notify('생성 설정을 불러왔어요');
-    }
-  };
+  const imageActions = (imageJob: Job) => (
+    <>
+      <Link
+        to="/create"
+        onClick={(event) => {
+          if (!startFromImage(imageJob, 'edit')) event.preventDefault();
+        }}
+        className="btn-secondary min-w-[112px] flex-1"
+      >
+        <Pencil size={14} aria-hidden="true" />이 이미지 편집
+      </Link>
+      <Link
+        to="/create"
+        onClick={(event) => {
+          if (!startFromImage(imageJob, 'video')) event.preventDefault();
+        }}
+        className="btn-secondary min-w-[112px] flex-1"
+      >
+        <Film size={14} aria-hidden="true" />이 이미지로 영상
+      </Link>
+    </>
+  );
   const labels = {
     submitting: '요청을 보내고 있어요',
     queued: '서버에서 순서를 기다려요',
@@ -392,7 +409,7 @@ export function Result({
               className="btn-secondary"
               to="/create"
               onClick={() => {
-                setSettings(reusableSettings(job.settings));
+                reuseCreateSettings(job);
                 reconnect();
               }}
             >
@@ -434,19 +451,12 @@ export function Result({
           {job.status === 'complete' && (
             <>
               <div className="flex flex-wrap gap-1.5">
-                {!job.video && job.images[0] && (
-                  <Link
-                    to="/create"
-                    onClick={(e) => {
-                      if (!startVideoFrom(job)) e.preventDefault();
-                    }}
-                    className="btn-secondary flex-1 min-w-[112px]"
-                  >
-                    <Film size={14} />
-                    영상으로 만들기
-                  </Link>
-                )}
-                <Link to="/create" onClick={reuse} className="btn-secondary flex-1 min-w-[112px]">
+                {!job.video && job.images[0] && imageActions(job)}
+                <Link
+                  to="/create"
+                  onClick={() => reuseCreateSettings(job)}
+                  className="btn-secondary flex-1 min-w-[112px]"
+                >
                   <RotateCcw size={14} />
                   설정 재사용
                 </Link>
@@ -515,15 +525,52 @@ export function Result({
                   ))}
                 </div>
               )}
-              <div className="rounded-lg bg-stone p-3">
-                <p className="line-clamp-3 text-xs leading-relaxed text-muted">
-                  {job.settings.workflow ? '가져온 API 워크플로' : job.settings.positive}
-                </p>
+              <details
+                open={!job.settings.originalIntent || undefined}
+                className="rounded-lg bg-stone p-3"
+              >
+                <summary className="cursor-pointer text-xs font-semibold">
+                  생성에 사용한 내용
+                </summary>
+                <dl className="mt-2 flex min-w-0 flex-col gap-2 text-xs leading-relaxed">
+                  {job.settings.originalIntent && (
+                    <div>
+                      <dt className="font-semibold">한국어 원문</dt>
+                      <dd className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                        {job.settings.originalIntent}
+                      </dd>
+                    </div>
+                  )}
+                  <div>
+                    <dt className="font-semibold">실제 프롬프트</dt>
+                    <dd className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                      {job.settings.workflow ? '가져온 API 워크플로' : job.settings.positive}
+                    </dd>
+                  </div>
+                  {!!job.settings.loras.length && (
+                    <div>
+                      <dt className="font-semibold">LoRA 강도</dt>
+                      <dd>
+                        <ul className="flex flex-col gap-1">
+                          {job.settings.loras.map((lora, index) => (
+                            <li key={`${lora.name}-${index}`} className="[overflow-wrap:anywhere]">
+                              {lora.name} · 모델 {lora.model}
+                              {job.settings.architecture === 'flux' && ` · CLIP ${lora.clip}`}
+                            </li>
+                          ))}
+                        </ul>
+                      </dd>
+                    </div>
+                  )}
+                </dl>
                 <p className="mt-1.5 font-mono text-2xs text-muted">Seed {job.settings.seed}</p>
-              </div>
+              </details>
             </>
           )}
         </div>
+      )}
+      {showingFallback && !active && generatedImage && shown && (
+        <div className="flex flex-wrap gap-1.5">{imageActions(shown)}</div>
       )}
       {job?.status === 'complete' && !job.video && (
         <UpscaleDialog job={job} open={upscaling} onClose={() => setUpscaling(false)} />

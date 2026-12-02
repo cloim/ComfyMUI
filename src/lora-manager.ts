@@ -508,6 +508,7 @@ export function formatBytes(bytes?: number): string {
 export async function fetchLoraList(
   base: string,
   params: LoraFilterParams = {},
+  signal?: AbortSignal,
 ): Promise<LoraListResponse> {
   const qs = new URLSearchParams();
   qs.set('page', String(params.page ?? 1));
@@ -544,7 +545,7 @@ export async function fetchLoraList(
   if (params.updatesOnly) {
     qs.set('update_available_only', 'true');
   }
-  return request<LoraListResponse>(base, `/api/lm/loras/list?${qs.toString()}`);
+  return request<LoraListResponse>(base, `/api/lm/loras/list?${qs.toString()}`, { signal });
 }
 
 // `includeEmpty: false` lists only folders that hold LoRA files.

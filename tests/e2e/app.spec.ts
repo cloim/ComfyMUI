@@ -435,7 +435,6 @@ test('LoRA manager browses, updates metadata, applies trigger words, and downloa
   // 적용 후 생성 화면으로 이동 (트리거 워드 자동 반영)
   await detailDialog.getByRole('button', { name: '적용 후 생성 화면으로' }).click();
   await expect(page).toHaveURL(/\/create$/);
-  await page.locator('summary').filter({ hasText: /^LoRA/ }).click();
   await expect(page.getByText('Flux1.D/soft.safetensors')).toBeVisible();
   const promptVal = await page.getByLabel('그리고 싶은 장면', { exact: true }).inputValue();
   expect(promptVal).toContain('soft studio glow');
@@ -790,9 +789,7 @@ test('sidebar cleanup, model dropdown, LoRA keyboard strength, ratio dropdown, a
   // 10. 새로고침 및 다른 기기(새 브라우저 컨텍스트) 접속 시 선택/입력 상태 유지 확인
   await page.goto('/create');
   await page.locator('summary').filter({ hasText: '프롬프트' }).click();
-  await page.locator('summary').filter({ hasText: /^LoRA/ }).click();
   await page.reload();
-  await page.locator('summary').filter({ hasText: /^LoRA/ }).click();
   await expect(page.getByLabel('비율', { exact: true })).toHaveValue('1024x576');
   await expect(
     page.getByRole('button', { name: 'LoRA 1 모델 강도 값 직접 입력 (0.65)' }),
@@ -801,7 +798,6 @@ test('sidebar cleanup, model dropdown, LoRA keyboard strength, ratio dropdown, a
   const otherDeviceContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const otherPage = await otherDeviceContext.newPage();
   await otherPage.goto('/create');
-  await otherPage.locator('summary').filter({ hasText: /^LoRA/ }).click();
   await expect(otherPage.getByLabel('비율', { exact: true })).toHaveValue('1024x576');
   await expect(
     otherPage.getByRole('button', { name: 'LoRA 1 모델 강도 값 직접 입력 (0.65)' }),
