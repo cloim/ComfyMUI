@@ -225,8 +225,11 @@ test('Qwen 2.1을 선택한 상태에서 첨부한 사진을 편집 원본으로
   await connect(page);
   await page
     .getByLabel('시작할 사진 선택')
-    .setInputFiles({ name: 'me.png', mimeType: 'image/png', buffer: png(600, 800) });
+    .setInputFiles({ name: 'me.png', mimeType: 'image/png', buffer: png(1200, 1600) });
   await expect(page.getByAltText('넣은 사진')).toBeVisible();
+  // A photo over one megapixel is made at one megapixel with its aspect ratio.
+  await expect(page.getByLabel('너비', { exact: true })).toHaveValue('886');
+  await expect(page.getByLabel('높이', { exact: true })).toHaveValue('1182');
   await page.getByRole('combobox', { name: '모델 계열' }).selectOption('qwen21');
   await expect(page.getByRole('radiogroup', { name: '사진으로 할 일' })).toHaveCount(0);
   await page.getByLabel('만들고 싶은 것').fill('머리를 금발로');
@@ -244,8 +247,8 @@ test('Qwen 2.1을 선택한 상태에서 첨부한 사진을 편집 원본으로
     'Change the hair to platinum blonde; keep the face, pose and background.',
   );
   expect(body.prompt['50'].inputs.image).toBe(assist.prompt['2'].inputs.image);
-  // Keep the photo's dimensions in the form and align only the submitted latent grid.
-  expect(body.prompt['51'].inputs).toMatchObject({ width: 608, height: 800 });
+  // The form keeps the limited size and only the submitted latent grid is aligned.
+  expect(body.prompt['51'].inputs).toMatchObject({ width: 896, height: 1184 });
   await expect(page.getByRole('combobox', { name: '모델 계열' })).toHaveValue('qwen21');
   await expect(page.getByAltText('고칠 사진')).toBeVisible();
   await page.getByRole('button', { name: '사진 고치기 해제' }).click();

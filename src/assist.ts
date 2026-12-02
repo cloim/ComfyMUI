@@ -216,10 +216,15 @@ export async function runAssist(
   }
 }
 
-// A size close to about one megapixel with the photo's aspect ratio, in multiples of 32.
-export function fitImageSize(width: number, height: number, megapixels = 1.05) {
-  const ratio = width / height;
-  const h = Math.sqrt((megapixels * 1024 * 1024) / ratio);
-  const fit = (v: number) => Math.min(2048, Math.max(256, Math.round(v / 32) * 32));
-  return { width: fit(h * ratio), height: fit(h) };
+// A photo larger than one megapixel is made at one megapixel with its aspect ratio; a
+// smaller photo keeps its size. A large source made the encoders (Qwen 2.1 reads the edit
+// source at the output size) and the sampler take minutes.
+export const PHOTO_MAX_PIXELS = 1024 * 1024;
+export function limitPhotoSize(width: number, height: number, pixels = PHOTO_MAX_PIXELS) {
+  if (width * height <= pixels) return { width, height };
+  const scale = Math.sqrt(pixels / (width * height));
+  return {
+    width: Math.max(1, Math.floor(width * scale)),
+    height: Math.max(1, Math.floor(height * scale)),
+  };
 }

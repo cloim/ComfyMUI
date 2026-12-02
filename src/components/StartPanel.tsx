@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
 import { ImagePlus, Sparkles, X } from 'lucide-react';
 import { useStudioSelector } from '../studio';
-import { assistEncoder } from '../assist';
+import { assistEncoder, limitPhotoSize } from '../assist';
 import { isVideoFamily, selectedEntry } from '../models';
 import { imageUrl } from '../api';
 import { IconButton, Modal, Section, Spinner } from './ui';
@@ -80,7 +80,7 @@ export function StartPanel() {
   const photoRevision = useRef(0);
   useEffect(() => {
     if (photo && !resultFrame)
-      setSettings((prev) => ({ ...prev, width: photo.width, height: photo.height }));
+      setSettings((prev) => ({ ...prev, ...limitPhotoSize(photo.width, photo.height) }));
   }, [architecture]);
   useEffect(() => {
     if (resultFrame) {
@@ -146,8 +146,7 @@ export function StartPanel() {
       setSettings((prev) => ({
         ...prev,
         ...(prev.firstFrame?.image.type === 'output' && { firstFrame: null }),
-        width: next.width,
-        height: next.height,
+        ...limitPhotoSize(next.width, next.height),
         referenceStrength: prev.referenceStrength ?? 0.65,
       }));
       const params = new URLSearchParams({

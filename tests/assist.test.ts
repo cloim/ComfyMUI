@@ -5,7 +5,7 @@ import {
   assistInstruction,
   buildAssistWorkflow,
   cleanAssistText,
-  fitImageSize,
+  limitPhotoSize,
   runAssist,
 } from '../src/assist';
 import { checkQualityIssues, modelDefaults, selectModel } from '../src/models';
@@ -146,12 +146,11 @@ describe('prompt helper output', () => {
     expect(text['3'].inputs.image).toBeUndefined();
     expect(text['3'].inputs['sampling_mode.temperature']).toBe(0.7);
   });
-  it('fits a photo to about one megapixel in multiples of 32', () => {
-    expect(fitImageSize(3000, 4000)).toEqual({ width: 896, height: 1216 });
-    expect(fitImageSize(1920, 1080)).toEqual({ width: 1408, height: 800 });
-    const square = fitImageSize(500, 500);
-    expect(square.width).toBe(square.height);
-    expect(square.width % 32).toBe(0);
+  it('shrinks a photo over one megapixel to one megapixel and keeps a smaller one', () => {
+    expect(limitPhotoSize(1792, 2304)).toEqual({ width: 903, height: 1161 });
+    expect(limitPhotoSize(1920, 1080)).toEqual({ width: 1365, height: 768 });
+    expect(limitPhotoSize(1024, 1024)).toEqual({ width: 1024, height: 1024 });
+    expect(limitPhotoSize(800, 600)).toEqual({ width: 800, height: 600 });
   });
 });
 
