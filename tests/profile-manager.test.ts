@@ -5,9 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { importProfile, profileManager, validateAuthoredProfile } from '../profile-manager.mjs';
 import { prepareAutomaticProfile } from '../workflow-template.mjs';
-import { catalog, selectModel, selectedEntry } from '../src/models';
+import {
+  catalog,
+  modelProfileDefaults,
+  modelProfileId,
+  selectModel,
+  selectedEntry,
+} from '../src/models';
 import { generationProfiles, replaceAutomaticProfiles } from '../src/generation-profiles';
-import { buildWorkflow, defaults } from '../src/domain';
+import { buildWorkflow, defaults, migrateGenerationSettings } from '../src/domain';
 import type { AutomaticProfile } from '../src/automatic-profile';
 
 const fixture = JSON.parse(
@@ -142,4 +148,73 @@ it('disables built-in profiles while allowing them to be restored', () => {
     label: 'Flux1.d',
     steps: 24,
   });
+});
+
+it('stores, applies and resets independent defaults for checkpoints of the same family', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'model-profile-'));
+  const schema = structuredClone(info);
+  const names = ['Flux1.D/first.safetensors', 'Flux1.D/second.safetensors'];
+  schema.CheckpointLoaderSimple = { input: { required: { ckpt_name: [names] } } };
+  const [first, second] = catalog(schema).filter((entry) => entry.family === 'flux');
+  const id = modelProfileId(first);
+  const file = join(dir, 'profiles.json');
+  try {
+    const manager = profileManager(file, () => schema);
+    await manager.apply('preferences', { id: 'flux', preferences: { defaults: { steps: 18 } } });
+    await manager.apply('preferences', {
+      id,
+      preferences: {
+        label: '첫 모델 설정',
+        defaults: { steps: 12, width: 640, sampler: 'dpmpp_2m_sde' },
+      },
+    });
+    await expect(
+      manager.apply('preferences', {
+        id,
+        preferences: { defaults: { width: 650 } },
+      }),
+    ).rejects.toThrow('16px');
+    await expect(
+      manager.apply('preferences', {
+        id: modelProfileId({ ...first, name: 'missing.safetensors' }),
+        preferences: { defaults: { steps: 4 } },
+      }),
+    ).rejects.toThrow('설치된 모델');
+
+    const restarted = profileManager(file, () => schema);
+    const saved = await restarted.snapshot();
+    replaceAutomaticProfiles([], saved.preferences);
+    expect(modelProfileDefaults(first)).toMatchObject({ steps: 12, width: 640 });
+    const selected = selectModel(defaults, first, schema);
+    expect(selected).toMatchObject({ steps: 12, width: 640, sampler: 'dpmpp_2m_sde' });
+    const manual = { ...selected, steps: 31 };
+    expect(selectModel(migrateGenerationSettings(manual), first, schema)).toEqual(manual);
+    const switched = selectModel(manual, second, schema);
+    expect(switched).toMatchObject({ steps: 18, width: 768, sampler: 'euler' });
+    expect(selectModel(switched, first, schema)).toMatchObject({ steps: 12, width: 640 });
+
+    await restarted.apply('reset', { id });
+    replaceAutomaticProfiles([], (await restarted.snapshot()).preferences);
+    expect(modelProfileDefaults(first)).toMatchObject({ steps: 18, width: 768 });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('reapplies the effective defaults when models share one automatic workflow', () => {
+  const p = profile();
+  const schema = structuredClone(info);
+  const names = schema.UNETLoader.input.required.unet_name[0];
+  const sibling = `${model.name.replace('.safetensors', '')}_sibling.safetensors`;
+  names.push(sibling);
+  p.models.push({ name: sibling, loader: model.loader });
+  const target = { family: p.id, loader: model.loader, name: sibling };
+  replaceAutomaticProfiles([p], { [modelProfileId(target)]: { defaults: { steps: 9 } } });
+  const entries = catalog(schema).filter((entry) => entry.family === p.id);
+  const first = entries.find((entry) => entry.name === model.name)!;
+  const second = entries.find((entry) => entry.name === sibling)!;
+  const selected = selectModel(defaults, first, schema);
+  const switched = selectModel({ ...selected, steps: 21 }, second, schema);
+  expect(switched).toMatchObject({ steps: 9, model: sibling });
+  expect(selectModel(switched, first, schema).steps).toBe(p.defaults.steps);
 });

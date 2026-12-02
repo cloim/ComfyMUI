@@ -39,7 +39,7 @@ import { DraftTextarea } from '../components/DraftField';
 import ModelPanel from '../components/ModelPanel';
 import { StartPanel } from '../components/StartPanel';
 import { LoraPicker } from '../components/LoraPicker';
-import { compatibleAssets, isVideoFamily, families, qualityProfiles } from '../models';
+import { compatibleAssets, isVideoFamily, families, qualityProfileForModel } from '../models';
 import { imageUrl } from '../api';
 import { videoOptions } from '../ltx';
 import { generationProfile } from '../generation-profiles';
@@ -512,7 +512,7 @@ function VideoSettings() {
   const reference = s.architecture === 'minimax_h3' && /ref2v/i.test(s.model);
   const frames = controls.frames(seconds, fps);
   const heavy = s.width * s.height * frames > 1280 * 720 * 145;
-  const distilledSteps = qualityProfiles[s.architecture].steps;
+  const distilledSteps = qualityProfileForModel(s.architecture, s.model, s.modelLoader).steps;
   return (
     <div className="mt-3.5 flex flex-col gap-3 border-t border-line pt-3.5">
       <div className="flex flex-col gap-1.5">
@@ -885,7 +885,7 @@ function GenerationSettings() {
     referenceAttached: state.referenceAttached,
   }));
   const patch = (v: Partial<Generation>) => setSettings((prev) => ({ ...prev, ...v }));
-  const prof = qualityProfiles[s.architecture] || qualityProfiles.flux;
+  const prof = qualityProfileForModel(s.architecture, s.model, s.modelLoader);
   const archLabel = families.find((f) => f.id === s.architecture)?.label || s.architecture;
   const video = isVideoFamily(s.architecture);
   const profile = generationProfile(s.architecture);

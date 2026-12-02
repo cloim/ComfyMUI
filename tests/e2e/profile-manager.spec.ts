@@ -5,6 +5,31 @@ test.beforeEach(async ({ request }) => {
   expect((await request.post('/api/state/reset')).ok()).toBe(true);
 });
 
+test('모델별 프로필 저장값은 같은 계열에서 모델을 바꿀 때 적용한다', async ({ page }) => {
+  await page.goto('/create');
+  await page.getByRole('button', { name: '생성 프로필 관리' }).click();
+  await page.getByRole('combobox', { name: '프로필 필터' }).selectOption('model');
+  await page.getByRole('button', { name: /^test-model\.safetensors/ }).click();
+  await page.getByRole('spinbutton', { name: '기본 Steps' }).fill('13');
+  await page.getByRole('button', { name: '저장', exact: true }).click();
+  await expect(page.getByText('프로필을 저장했어요')).toBeVisible();
+
+  await page.goto('/create');
+  const models = page.getByLabel('모델', { exact: true });
+  const steps = page.getByLabel('Steps', { exact: true });
+  await models.selectOption('CheckpointLoaderSimple:Flux1.D/another.safetensors');
+  await expect(steps).toHaveValue('24');
+  await models.selectOption('CheckpointLoaderSimple:Flux1.D/test-model.safetensors');
+  await expect(steps).toHaveValue('13');
+  await steps.fill('27');
+  await steps.blur();
+  await expect(steps).toHaveValue('27');
+  await models.selectOption('CheckpointLoaderSimple:Flux1.D/another.safetensors');
+  await expect(steps).toHaveValue('24');
+  await models.selectOption('CheckpointLoaderSimple:Flux1.D/test-model.safetensors');
+  await expect(steps).toHaveValue('13');
+});
+
 test('프로필 복제와 편집, 검증, 내보내기, 사용 여부와 삭제를 관리한다', async ({
   page,
   request,

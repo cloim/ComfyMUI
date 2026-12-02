@@ -1,4 +1,5 @@
 import type { Generation, ObjectInfo } from './domain';
+import type { AutomaticProfile } from './automatic-profile';
 
 // Generation profiles discover installed models and select their native workflow.
 // `folder` is the family's folder under diffusion_models.
@@ -60,6 +61,19 @@ export function isArtifactProneSampler(sampler: string): boolean {
 export function isTurboModel(family: string, model: string) {
   return family === 'qwen21' && /turbo|lightning/i.test(model);
 }
+export function qualityProfileForModel(
+  family: ModelFamily,
+  model = '',
+  loader = 'CheckpointLoaderSimple',
+) {
+  const base = qualityProfiles[family] || qualityProfiles.flux;
+  const recommended = isTurboModel(family, model) ? { ...base, steps: 8, cfg: 1 } : base;
+  return {
+    ...recommended,
+    ...profilePreferences[modelProfileId({ family, name: model, loader })]?.defaults,
+  };
+}
+
 export function modelDefaults(family: string, model: string) {
   if (isTurboModel(family, model)) return { steps: 8, cfg: 1 };
   const profile = families.find((f) => f.id === family) || families[0];
@@ -68,7 +82,7 @@ export function modelDefaults(family: string, model: string) {
 export function checkQualityIssues(s: Generation): QualityIssue[] {
   if (s.architecture.startsWith('auto:')) return [];
   const issues: QualityIssue[] = [];
-  const prof = qualityProfiles[s.architecture] || qualityProfiles.flux;
+  const prof = qualityProfileForModel(s.architecture, s.model, s.modelLoader);
 
   if (isArtifactProneSampler(s.sampler)) {
     issues.push({
@@ -115,7 +129,11 @@ export function checkQualityIssues(s: Generation): QualityIssue[] {
     });
   }
 
-  if (['moss', 'qwen21'].includes(s.architecture) && (s.cfg < 2.5 || s.cfg > 6.0)) {
+  if (
+    ['moss', 'qwen21'].includes(s.architecture) &&
+    !isTurboModel(s.architecture, s.model) &&
+    (s.cfg < 2.5 || s.cfg > 6.0)
+  ) {
     issues.push({
       id: 'flow-cfg',
       title: `${families.find((f) => f.id === s.architecture)?.label} CFG 수치 점검`,
@@ -127,8 +145,12 @@ export function checkQualityIssues(s: Generation): QualityIssue[] {
   return issues;
 }
 
-export function getOptimalQualitySettings(arch: ModelFamily): Partial<Generation> {
-  const p = qualityProfiles[arch] || qualityProfiles.flux;
+export function getOptimalQualitySettings(
+  arch: ModelFamily,
+  model = '',
+  loader?: string,
+): Partial<Generation> {
+  const p = qualityProfileForModel(arch, model, loader);
   return {
     sampler: p.sampler,
     scheduler: p.scheduler,
@@ -139,8 +161,8 @@ export function getOptimalQualitySettings(arch: ModelFamily): Partial<Generation
 }
 
 export function isOptimalQuality(s: Generation): boolean {
-  const p = qualityProfiles[s.architecture];
-  if (!p) return false;
+  if (!qualityProfiles[s.architecture]) return false;
+  const p = qualityProfileForModel(s.architecture, s.model, s.modelLoader);
   const matchSampler = s.sampler === p.sampler;
   const matchSched = s.scheduler === p.scheduler;
   const matchSteps = s.steps === p.steps;
@@ -156,6 +178,48 @@ export type ModelEntry = {
   family: ModelFamily;
   format: string;
 };
+
+export function modelProfileId(entry: Pick<ModelEntry, 'family' | 'loader' | 'name'>) {
+  return `model:${JSON.stringify([entry.family, entry.loader, entry.name.replaceAll('\\', '/')])}`;
+}
+
+export function familyProfileDefaults(family: ModelFamily): AutomaticProfile['defaults'] {
+  const profile = generationProfile(family);
+  if (profile.automatic) return profile.automatic.defaults;
+  const { sampler, scheduler } = qualityProfiles[family] || qualityProfiles.flux;
+  return {
+    ...(family === 'minimax_h3'
+      ? { width: 864, height: 480 }
+      : profile.video
+        ? videoSize
+        : imageSize),
+    steps: profile.steps,
+    cfg: profile.cfg,
+    sampler,
+    scheduler,
+    denoise: 1,
+    fps: 24,
+    seconds: profile.videoControls?.seconds ?? 5,
+    ...profilePreferences[family]?.defaults,
+  };
+}
+
+export function modelProfileDefaults(entry: ModelEntry): AutomaticProfile['defaults'] {
+  const base = familyProfileDefaults(entry.family);
+  const { steps, cfg, sampler, scheduler } = qualityProfileForModel(
+    entry.family,
+    entry.name,
+    entry.loader,
+  );
+  return {
+    ...base,
+    steps,
+    cfg,
+    sampler,
+    scheduler,
+    ...profilePreferences[modelProfileId(entry)]?.defaults,
+  };
+}
 
 export function inferFamily(name: string, includeAutomatic = true): ModelFamily | null {
   const n = name.replaceAll('\\', '/').toLowerCase();
@@ -384,10 +448,14 @@ export function selectModel(
   assignments: FamilyAssignments = {},
 ): Generation {
   const automatic = generationProfile(entry.family).automatic;
+  const same = s.architecture === entry.family;
+  const changedModel =
+    !same || s.model !== entry.name || (s.modelLoader || 'CheckpointLoaderSimple') !== entry.loader;
   if (automatic)
     return {
       ...s,
-      ...(s.architecture === entry.family ? {} : automatic.defaults),
+      ...(changedModel ? modelProfileDefaults(entry) : {}),
+      modelDefaultsVersion: 1,
       architecture: entry.family,
       model: entry.name,
       modelLoader: entry.loader,
@@ -401,8 +469,8 @@ export function selectModel(
       clip2: automatic.assets.clip2[0] || '',
       vae: automatic.assets.vae[0] || '',
       audioVae: automatic.assets.audioVae[0] || '',
-      firstFrame: s.architecture === entry.family ? s.firstFrame : null,
-      editSource: s.architecture === entry.family ? s.editSource : undefined,
+      firstFrame: same ? s.firstFrame : null,
+      editSource: same ? s.editSource : undefined,
       identityImage: null,
       identityLock: false,
     };
@@ -410,32 +478,29 @@ export function selectModel(
   const clips = compatibleAssets(info, 'clip', entry.family, assignments),
     vaes = compatibleAssets(info, 'vae', entry.family, assignments),
     audios = compatibleAssets(info, 'audio', entry.family, assignments);
-  const same = s.architecture === entry.family;
-  // Moving between a full and a turbo build of the same family changes the right steps.
-  const retune =
-    !same || isTurboModel(s.architecture, s.model) !== isTurboModel(entry.family, entry.name);
-  const video = isVideoFamily(entry.family);
-  // Crossing between images and video keeps the orientation with a size that suits the medium.
-  const size =
-    video === isVideoFamily(s.architecture)
-      ? {}
-      : video
-        ? s.height > s.width
-          ? { width: videoSize.height, height: videoSize.width }
-          : videoSize
-        : s.width > s.height
-          ? { width: imageSize.height, height: imageSize.width }
-          : imageSize;
+  const modelPref = profilePreferences[modelProfileId(entry)]?.defaults;
+  const prof = modelProfileDefaults(entry);
+  const familyPref = profilePreferences[entry.family]?.defaults;
+  const savedSize = [modelPref, familyPref].some(
+    (p) => p?.width !== undefined || p?.height !== undefined,
+  );
+  // Orient the stock canvas when crossing media. Saved profile sizes are exact.
+  if (
+    changedModel &&
+    !savedSize &&
+    entry.family !== 'minimax_h3' &&
+    profile.video !== isVideoFamily(s.architecture) &&
+    (profile.video ? s.height > s.width : s.width > s.height)
+  ) {
+    [prof.width, prof.height] = [prof.height, prof.width];
+  }
   return {
     ...s,
     automaticProfile: undefined,
-    ...size,
+    ...(changedModel ? prof : {}),
+    modelDefaultsVersion: 1,
     ...(!same && entry.family === 'minimax_h3'
       ? {
-          width: 864,
-          height: 480,
-          fps: 24,
-          seconds: 5,
           identityLock: false,
           identityImage: null,
           firstFrame: null,
@@ -472,15 +537,15 @@ export function selectModel(
         ? s.audioVae
         : audios[0] || ''
       : '',
-    ...(retune || isArtifactProneSampler(s.sampler)
+    ...(!s.modelDefaultsVersion && !changedModel && isArtifactProneSampler(s.sampler)
       ? {
-          ...modelDefaults(entry.family, entry.name),
-          sampler: qualityProfiles[entry.family].sampler,
-          scheduler: qualityProfiles[entry.family].scheduler,
+          steps: prof.steps,
+          cfg: prof.cfg,
+          sampler: prof.sampler,
+          scheduler: prof.scheduler,
           denoise: 1,
         }
       : {}),
-    ...(!same ? profilePreferences[entry.family]?.defaults : {}),
   };
 }
 export function selectedEntry(

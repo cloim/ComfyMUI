@@ -14,8 +14,17 @@ import {
 import { useStudioSelector } from '../studio';
 import { buildWorkflow, defaults, downloadJson, parseWorkflow } from '../domain';
 import { readProfileDocument } from '../automatic-profile';
-import { catalog, comboOptions, selectModel, type ModelFamily } from '../models';
-import { generationProfiles, profilePreferences, qualityProfiles } from '../generation-profiles';
+import {
+  catalog,
+  comboOptions,
+  familyProfileDefaults,
+  modelProfileDefaults,
+  modelProfileId,
+  selectModel,
+  type ModelEntry,
+  type ModelFamily,
+} from '../models';
+import { generationProfile, generationProfiles } from '../generation-profiles';
 import type { AutomaticProfile, AutomaticProfileStatus } from '../automatic-profile';
 import { HeaderActions, HeaderActionButton } from '../components/HeaderActions';
 import { Field, FieldError, IconButton, Modal, SelectControl, Spinner } from '../components/ui';
@@ -41,12 +50,13 @@ const roles: Record<string, string> = {
   audioVae: '오디오 VAE',
 };
 type Row = {
-  id: ModelFamily;
+  id: string;
   label: string;
   enabled: boolean;
   media: 'image' | 'video';
   kind: string;
   profile?: AutomaticProfile;
+  model?: ModelEntry;
   automatic: boolean;
   modified: boolean;
   issue: string;
@@ -145,13 +155,31 @@ export default function Profiles({ tabs }: { tabs?: ReactNode }) {
       modified: entry.modified,
       issue: entry.issue,
     })),
+    ...catalog(info, familyAssignments, [], true).map((model): Row => {
+      const id = modelProfileId(model);
+      const p = generationProfile(model.family);
+      const pref = status.preferences?.[id];
+      const file = model.name.replaceAll('\\', '/').split('/').at(-1) || model.name;
+      return {
+        id,
+        model,
+        label: pref?.label || file.slice(0, 120),
+        enabled: p.enabled !== false,
+        media: p.video ? 'video' : 'image',
+        kind: '모델별',
+        automatic: false,
+        modified: Boolean(pref),
+        issue: '',
+      };
+    }),
   ];
   const visible = rows.filter(
     (row) =>
-      `${row.label} ${row.profile?.models.map((m) => m.name).join(' ') || ''}`
+      `${row.label} ${row.model?.name || row.profile?.models.map((m) => m.name).join(' ') || ''}`
         .toLowerCase()
         .includes(query.toLowerCase()) &&
       (filter === 'all' ||
+        (filter === 'model' && Boolean(row.model)) ||
         filter === row.media ||
         (filter === 'disabled' && !row.enabled) ||
         (filter === 'pending' && Boolean(row.issue))),
@@ -191,24 +219,15 @@ export default function Profiles({ tabs }: { tabs?: ReactNode }) {
   }, [canManage, applyProfileStatus]);
 
   function open(row: Row) {
-    const p = generationProfiles.find((p) => p.id === row.id);
-    const base = {
-      width: row.id === 'minimax_h3' ? 864 : row.media === 'video' ? 1280 : 768,
-      height: row.id === 'minimax_h3' ? 480 : row.media === 'video' ? 720 : 1024,
-      steps: p?.steps || 20,
-      cfg: p?.cfg || 1,
-      sampler: qualityProfiles[row.id]?.sampler || 'euler',
-      scheduler: qualityProfiles[row.id]?.scheduler || 'simple',
-      denoise: 1,
-      fps: 24,
-      seconds: p?.videoControls?.seconds || 5,
-      ...status.preferences?.[row.id]?.defaults,
-    };
     setDraft({
       row,
       label: row.label,
       enabled: row.enabled,
-      defaults: structuredClone(row.profile?.defaults || base),
+      defaults: structuredClone(
+        row.model
+          ? modelProfileDefaults(row.model)
+          : row.profile?.defaults || familyProfileDefaults(row.id as ModelFamily),
+      ),
       profile: row.profile ? structuredClone(row.profile) : undefined,
       graphText: row.profile ? JSON.stringify(row.profile.graph, null, 2) : '',
     });
@@ -265,7 +284,11 @@ export default function Profiles({ tabs }: { tabs?: ReactNode }) {
       } else if (!validateOnly) {
         await action('preferences', {
           id: draft.row.id,
-          preferences: { label: draft.label, enabled: draft.enabled, defaults: draft.defaults },
+          preferences: {
+            label: draft.label,
+            ...(!draft.row.model ? { enabled: draft.enabled } : {}),
+            defaults: draft.defaults,
+          },
         });
         setDirty(false);
         setDraft((current) =>
@@ -419,6 +442,7 @@ export default function Profiles({ tabs }: { tabs?: ReactNode }) {
               onChange={(e) => setFilter(e.target.value)}
             >
               <option value="all">전체</option>
+              <option value="model">모델별</option>
               <option value="image">이미지</option>
               <option value="video">영상</option>
               <option value="disabled">사용 안 함</option>
@@ -464,13 +488,15 @@ export default function Profiles({ tabs }: { tabs?: ReactNode }) {
                 <span className="mr-auto text-xs text-muted">
                   {draft.row.kind} | {draft.row.media === 'video' ? '영상' : '이미지'}
                 </span>
-                <IconButton
-                  icon={Copy}
-                  label="프로필 복제"
-                  busy={busy === 'duplicate'}
-                  disabled={Boolean(busy)}
-                  onClick={() => void duplicate()}
-                />
+                {!draft.row.model && (
+                  <IconButton
+                    icon={Copy}
+                    label="프로필 복제"
+                    busy={busy === 'duplicate'}
+                    disabled={Boolean(busy)}
+                    onClick={() => void duplicate()}
+                  />
+                )}
                 {draft.profile && (
                   <IconButton
                     icon={Download}
@@ -505,16 +531,22 @@ export default function Profiles({ tabs }: { tabs?: ReactNode }) {
                     onChange={(e) => change({ label: e.target.value })}
                   />
                 </label>
-                <label className="flex items-center gap-2 text-xs">
-                  <input
-                    name="enabled"
-                    type="checkbox"
-                    className="accent-olive"
-                    checked={draft.enabled}
-                    onChange={(e) => change({ enabled: e.target.checked })}
-                  />
-                  만들기에서 사용
-                </label>
+                {draft.row.model ? (
+                  <p className="break-all text-xs text-muted">
+                    {draft.row.model.name} | {draft.row.model.loader}
+                  </p>
+                ) : (
+                  <label className="flex items-center gap-2 text-xs">
+                    <input
+                      name="enabled"
+                      type="checkbox"
+                      className="accent-olive"
+                      checked={draft.enabled}
+                      onChange={(e) => change({ enabled: e.target.checked })}
+                    />
+                    만들기에서 사용
+                  </label>
+                )}
                 {draft.profile && (
                   <Field label="연결 모델">
                     <SelectControl
@@ -602,7 +634,9 @@ export default function Profiles({ tabs }: { tabs?: ReactNode }) {
                         step={
                           ['width', 'height'].includes(key)
                             ? draft.profile?.multiple ||
-                              generationProfiles.find((p) => p.id === draft.row.id)?.multiple ||
+                              generationProfiles.find(
+                                (p) => p.id === (draft.row.model?.family || draft.row.id),
+                              )?.multiple ||
                               8
                             : key === 'steps'
                               ? 1
@@ -763,9 +797,11 @@ export default function Profiles({ tabs }: { tabs?: ReactNode }) {
                   </details>
                 </>
               ) : (
-                <div className="panel text-xs leading-relaxed text-muted">
-                  기본 제공 프로필의 노드와 파일 연결은 복제한 사용자 프로필에서 편집할 수 있어요
-                </div>
+                !draft.row.model && (
+                  <div className="panel text-xs leading-relaxed text-muted">
+                    기본 제공 프로필의 노드와 파일 연결은 복제한 사용자 프로필에서 편집할 수 있어요
+                  </div>
+                )
               )}
               <div className="sticky bottom-0 flex flex-wrap justify-end gap-2 rounded-xl border border-line bg-white p-3 shadow-sm">
                 <span className="mr-auto flex items-center">
@@ -829,8 +865,17 @@ export default function Profiles({ tabs }: { tabs?: ReactNode }) {
                         <span className="break-all text-sm font-bold">{row.label}</span>
                         <span className="text-2xs text-muted">
                           {row.kind} | {row.media === 'video' ? '영상' : '이미지'} |{' '}
-                          {row.enabled ? '사용 중' : '사용 안 함'}
+                          {row.model
+                            ? row.modified
+                              ? '저장한 권장값'
+                              : '기본 권장값'
+                            : row.enabled
+                              ? '사용 중'
+                              : '사용 안 함'}
                         </span>
+                        {row.model && (
+                          <span className="break-all text-2xs text-muted">{row.model.name}</span>
+                        )}
                         {row.profile && (
                           <span className="break-all text-2xs text-muted">
                             {row.profile.models.map((m) => m.name).join(', ')}
@@ -846,35 +891,37 @@ export default function Profiles({ tabs }: { tabs?: ReactNode }) {
                         <button type="button" className="btn-secondary" onClick={() => open(row)}>
                           편집
                         </button>
-                        <label className="flex items-center gap-2 text-xs">
-                          {busy === row.id && <Spinner />}
-                          <input
-                            type="checkbox"
-                            aria-label={`${row.label} 사용`}
-                            checked={useOverrides[row.id] ?? row.enabled}
-                            disabled={Boolean(busy)}
-                            className="accent-olive"
-                            onChange={(e) => {
-                              const enabled = e.target.checked;
-                              setUseOverrides((prev) => ({ ...prev, [row.id]: enabled }));
-                              void perform(row.id, async () => {
-                                try {
-                                  await action('preferences', {
-                                    id: row.id,
-                                    preferences: { enabled },
-                                  });
-                                } finally {
-                                  setUseOverrides((prev) => {
-                                    const next = { ...prev };
-                                    delete next[row.id];
-                                    return next;
-                                  });
-                                }
-                              });
-                            }}
-                          />
-                          사용
-                        </label>
+                        {!row.model && (
+                          <label className="flex items-center gap-2 text-xs">
+                            {busy === row.id && <Spinner />}
+                            <input
+                              type="checkbox"
+                              aria-label={`${row.label} 사용`}
+                              checked={useOverrides[row.id] ?? row.enabled}
+                              disabled={Boolean(busy)}
+                              className="accent-olive"
+                              onChange={(e) => {
+                                const enabled = e.target.checked;
+                                setUseOverrides((prev) => ({ ...prev, [row.id]: enabled }));
+                                void perform(row.id, async () => {
+                                  try {
+                                    await action('preferences', {
+                                      id: row.id,
+                                      preferences: { enabled },
+                                    });
+                                  } finally {
+                                    setUseOverrides((prev) => {
+                                      const next = { ...prev };
+                                      delete next[row.id];
+                                      return next;
+                                    });
+                                  }
+                                });
+                              }}
+                            />
+                            사용
+                          </label>
+                        )}
                       </div>
                     </li>
                   ))}
@@ -1061,7 +1108,9 @@ export default function Profiles({ tabs }: { tabs?: ReactNode }) {
           {confirm === 'delete'
             ? '이 사용자 프로필을 삭제할까요? 연결된 모델 파일은 유지합니다'
             : confirm === 'reset'
-              ? '이 프로필의 수정 내용과 사용 여부를 원래 설정으로 되돌릴까요?'
+              ? draft?.row.model
+                ? '저장한 모델 권장값을 기본값으로 되돌릴까요?'
+                : '이 프로필의 수정 내용과 사용 여부를 원래 설정으로 되돌릴까요?'
               : '저장하지 않은 편집 내용을 닫을까요?'}
         </p>
       </Modal>

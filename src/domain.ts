@@ -45,6 +45,8 @@ export type Generation = {
   scheduler: string;
   denoise: number;
   workflow: Workflow | null;
+  // Legacy sampler repair runs before the first model-specific profile is applied.
+  modelDefaultsVersion?: 1;
   upscale?: UpscaleSpec | null;
   // High-quality finish of image families: the fresh image is enlarged with an upscale
   // model and re-sampled at low denoise in the same run, so one job saves the final image.
@@ -217,7 +219,11 @@ export function migrateGenerationSettings(settings: Generation): Generation {
   if (isLegacyDefaultPrompt(next.positive)) {
     next = { ...next, positive: defaults.positive };
   }
-  if (!next.architecture.startsWith('auto:') && isArtifactProneSampler(next.sampler)) {
+  if (
+    !next.modelDefaultsVersion &&
+    !next.architecture.startsWith('auto:') &&
+    isArtifactProneSampler(next.sampler)
+  ) {
     const prof = families.find((f) => f.id === next.architecture);
     next = {
       ...next,

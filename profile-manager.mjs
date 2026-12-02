@@ -39,6 +39,29 @@ const numericDefaults = {
 };
 const validId = (id) =>
   typeof id === 'string' && (builtinIds.has(id) || /^auto:[a-zA-Z0-9_-]{1,100}$/.test(id));
+const builtinMultiples = { flux: 16, krea2: 16, moss: 32, qwen21: 32, ltx2: 8, minimax_h3: 32 };
+function readModelProfileId(id) {
+  let parts;
+  try {
+    parts = JSON.parse(id.slice(6));
+  } catch {
+    throw new Error('모델 프로필 식별자를 확인해 주세요');
+  }
+  if (
+    !Array.isArray(parts) ||
+    parts.length !== 3 ||
+    !validId(parts[0]) ||
+    typeof parts[1] !== 'string' ||
+    !/^[\w.-]{1,120}$/.test(parts[1]) ||
+    typeof parts[2] !== 'string' ||
+    !parts[2].trim() ||
+    parts[2].length > 1024 ||
+    parts[2].includes('\\') ||
+    `model:${JSON.stringify(parts)}` !== id
+  )
+    throw new Error('모델 프로필 식별자를 확인해 주세요');
+  return parts;
+}
 const label = (value) => {
   if (typeof value !== 'string' || !value.trim() || value.length > 120)
     throw new Error('프로필 이름을 1~120자로 입력해 주세요');
@@ -75,6 +98,34 @@ export function validateProfilePreferences(value) {
     }
   }
   return result;
+}
+
+function validateBuiltinModelDefaults(family, defaults) {
+  if (!defaults) return;
+  const video = family === 'minimax_h3' || family === 'ltx2';
+  for (const size of [defaults.width, defaults.height]) {
+    if (size === undefined) continue;
+    if (size % builtinMultiples[family] || (video && (size < 256 || size > 1920)))
+      throw new Error(`해상도는 ${builtinMultiples[family]}px 단위로 입력해 주세요`);
+  }
+  if (
+    video &&
+    defaults.seconds !== undefined &&
+    (defaults.seconds < 1 || defaults.seconds > (family === 'minimax_h3' ? 15 : 20))
+  )
+    throw new Error('프로필의 영상 길이를 확인해 주세요');
+  if (
+    family === 'minimax_h3' &&
+    ((defaults.fps !== undefined && defaults.fps !== 24) ||
+      (defaults.cfg !== undefined && defaults.cfg !== 1))
+  )
+    throw new Error('MiniMax H3 프로필은 24 FPS와 CFG 1을 사용해요');
+  if (
+    family === 'ltx2' &&
+    ((defaults.fps !== undefined && ![16, 24, 25, 30].includes(defaults.fps)) ||
+      (defaults.cfg !== undefined && (defaults.cfg < 1 || defaults.cfg > 10)))
+  )
+    throw new Error('LTX 영상 프로필의 FPS와 CFG를 확인해 주세요');
 }
 
 export function validateAuthoredProfile(input, info) {
@@ -344,6 +395,48 @@ export function profileManager(file, getInfo, database) {
       if (action === 'validate') return validateAuthoredProfile(body.profile, getInfo());
       return mutate((next) => {
         const id = body.id || body.profile?.id;
+        if (typeof id === 'string' && id.startsWith('model:')) {
+          const [family, loader, name] = readModelProfileId(id);
+          if (action === 'reset') {
+            delete next.preferences[id];
+            return;
+          }
+          if (action !== 'preferences') throw new Error('모델 기본값을 저장하거나 복원해 주세요');
+          const info = getInfo();
+          const matches = (m) => m.replaceAll('\\', '/') === name;
+          const profile = next.custom[family] || next.automatic[family];
+          if (builtinIds.has(family)) {
+            const inputs = info?.[loader]?.input?.required;
+            if (
+              !['unet_name', 'ckpt_name', 'model_name'].some((field) =>
+                choices(inputs?.[field]).some(
+                  (value) => typeof value === 'string' && matches(value),
+                ),
+              )
+            )
+              throw new Error('설치된 모델과 로더를 다시 선택해 주세요');
+          } else if (!profile?.models.some((m) => m.loader === loader && matches(m.name))) {
+            throw new Error('워크플로에 연결된 모델을 다시 선택해 주세요');
+          }
+          const pref = validateProfilePreferences(body.preferences || {});
+          const stored = { ...next.preferences[id], ...pref };
+          if (pref.enabled !== undefined) throw new Error('모델 프로필에는 기본값만 설정해 주세요');
+          if (profile) {
+            validateAuthoredProfile(
+              {
+                ...profile,
+                defaults: {
+                  ...profile.defaults,
+                  ...next.preferences[family]?.defaults,
+                  ...stored.defaults,
+                },
+              },
+              info,
+            );
+          } else validateBuiltinModelDefaults(family, stored.defaults);
+          next.preferences[id] = stored;
+          return;
+        }
         if (!validId(id)) throw new Error('프로필 식별자를 확인해 주세요');
         if (action === 'save') {
           next.custom[id] = validateAuthoredProfile(body.profile, getInfo());
