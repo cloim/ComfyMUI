@@ -32,6 +32,7 @@ import {
   type Job,
   reorderQueue,
   trimJobsPreservingFavorites,
+  jobSize,
   type ObjectInfo,
 } from './domain';
 import {
@@ -1269,6 +1270,16 @@ function useStudioState() {
     a.click();
   }
 
+  // Keeps the measured size when it differs from what the job knew, e.g. a workflow job.
+  function recordJobSize(id: string, width: number, height: number) {
+    setJobs((all) => {
+      const job = all.find((j) => j.id === id);
+      const known = job && jobSize(job);
+      if (!job || (known?.width === width && known.height === height)) return all;
+      return all.map((j) => (j.id === id ? { ...j, size: { width, height } } : j));
+    });
+  }
+
   function toggleFavorite(id: string) {
     setJobs((all) =>
       all.map((j) => {
@@ -1616,6 +1627,7 @@ function useStudioState() {
     generateUpscale,
     shareImage,
     toggleFavorite,
+    recordJobSize,
     deleteJobs,
     gallery,
     refreshGallery,

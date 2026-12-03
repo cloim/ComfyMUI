@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Check, Image as ImageIcon, Layers, LoaderCircle, Sparkles } from 'lucide-react';
-import type { Job } from '../domain';
+import { jobSize, type Job } from '../domain';
 import { imageUrl, thumbnailUrl } from '../api';
 import { useStudio } from '../studio';
 import {
@@ -161,7 +161,8 @@ export function SetPreviewModal({
               {job.settings.positive.slice(0, 60) || '생성된 이미지'}
             </p>
             <p className="mt-1 truncate text-2xs text-muted">
-              {job.settings.width} × {job.settings.height} | {job.settings.architecture}
+              {jobSize(job) ? `${jobSize(job)!.width} × ${jobSize(job)!.height} | ` : ''}
+              {job.settings.architecture}
             </p>
             {loras.length > 0 && (
               <p className="mt-0.5 text-2xs text-olive font-medium">LoRA {loras.length}개 적용됨</p>

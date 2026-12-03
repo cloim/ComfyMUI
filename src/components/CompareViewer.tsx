@@ -1,6 +1,11 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { X, ArrowLeftRight, Check, AlertCircle } from 'lucide-react';
-import type { Job } from '../domain';
+import { jobSize, type Job } from '../domain';
+
+const sizeText = (job: Job) => {
+  const size = jobSize(job);
+  return size ? `${size.width} × ${size.height}` : '확인 전';
+};
 import { imageUrl } from '../api';
 
 export type CompareViewerProps = {
@@ -101,11 +106,9 @@ export function CompareViewer({ leftJob, rightJob, onClose }: CompareViewerProps
     {
       key: 'size',
       label: '해상도',
-      leftVal: `${leftJob.settings.width} × ${leftJob.settings.height}`,
-      rightVal: `${rightJob.settings.width} × ${rightJob.settings.height}`,
-      isDiff:
-        leftJob.settings.width !== rightJob.settings.width ||
-        leftJob.settings.height !== rightJob.settings.height,
+      leftVal: sizeText(leftJob),
+      rightVal: sizeText(rightJob),
+      isDiff: sizeText(leftJob) !== sizeText(rightJob),
     },
     {
       key: 'sampler',

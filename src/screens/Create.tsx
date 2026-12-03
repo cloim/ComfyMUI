@@ -672,50 +672,34 @@ function RecentPromptHelper(props: Omit<ComponentProps<typeof PromptHelper>, 'jo
 }
 
 // Workflow mode shows workflow jobs of any media; profile tasks show their own media.
+// The preview starts empty on each page load: it shows what was made since then, and work
+// that was still in progress, until it ends. Earlier results stay in the history.
+const pageLoadedAt = Date.now();
+const resumed = new Set<string>();
+function thisVisit(job: Job) {
+  if (['submitting', 'queued', 'running'].includes(job.status)) resumed.add(job.id);
+  return job.createdAt >= pageLoadedAt || resumed.has(job.id);
+}
+
 function PreviewPanel({ workflow = false }: { workflow?: boolean }) {
   const { jobs, profileVideo } = useStudioSelector((state) => ({
     jobs: state.jobs,
     profileVideo: isVideoFamily(state.settings.architecture),
   }));
-  const [pickedId, setPickedId] = useState('');
-  const sameKind = workflow
-    ? jobs.filter((job) => job.settings.workflow)
-    : jobs.filter((job) => Boolean(job.video) === profileVideo);
+  const sameKind = jobs
+    .filter(thisVisit)
+    .filter((job) => (workflow ? job.settings.workflow : Boolean(job.video) === profileVideo));
   const video = workflow ? Boolean(sameKind[0]?.video) : profileVideo;
-  // A new generation replaces the picked earlier video.
-  const newestId = sameKind[0]?.id;
-  useEffect(() => setPickedId(''), [newestId]);
-  const latest = sameKind.find((job) => job.id === pickedId) || sameKind[0];
+  const latest = sameKind[0];
   const lastComplete = sameKind.find(
     (j) => j.status === 'complete' && (j.video ? Boolean(j.videos?.length) : j.images.length > 0),
   );
-  const recent = video || workflow ? sameKind.slice(0, 20) : [];
   return (
     <div className="flex flex-col gap-2.5 rounded-xl border border-line bg-white p-3.5 sm:p-4">
-      {recent.length > 1 && (
-        <SelectControl
-          aria-label={workflow ? '최근 워크플로 작업' : '최근 생성 영상'}
-          value={latest?.id || ''}
-          onChange={(e) => setPickedId(e.target.value)}
-        >
-          {recent.map((job) => (
-            <option key={job.id} value={job.id}>
-              {new Date(job.createdAt).toLocaleString('ko-KR', {
-                month: 'numeric',
-                day: 'numeric',
-                hour: '2-digit',
-                minute: '2-digit',
-              })}{' '}
-              |{' '}
-              {job.settings.positive.slice(0, 40) || job.settings.workflowName || '(프롬프트 없음)'}
-            </option>
-          ))}
-        </SelectControl>
-      )}
       <Result
         key={latest?.id || (video ? 'video-sample' : 'sample')}
         job={latest}
-        fallback={latest?.id === sameKind[0]?.id ? lastComplete : undefined}
+        fallback={lastComplete}
         video={video}
       />
     </div>

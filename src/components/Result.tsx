@@ -14,7 +14,13 @@ import {
   Pencil,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { type Generation, type Job, jobFile as resultFile, reusableSettings } from '../domain';
+import {
+  type Generation,
+  type Job,
+  jobFile as resultFile,
+  jobSize,
+  reusableSettings,
+} from '../domain';
 import { videoOptions } from '../ltx';
 import { classifyJobError, jobStageLabel, lowerMemorySettings } from '../job-recovery';
 import { imageUrl } from '../api';
@@ -64,7 +70,12 @@ export function Result({
     checkSubmission,
     startFromImage,
     reuseCreateSettings,
+    recordJobSize,
   } = useStudio();
+  // The size of the shown file as loaded, which a workflow job only knows this way.
+  const [measured, setMeasured] = useState<{ src: string; width: number; height: number } | null>(
+    null,
+  );
   const [upscaling, setUpscaling] = useState(false);
   const [plan, setPlan] = useState<{
     title: string;
@@ -106,9 +117,18 @@ export function Result({
   const isVideo = job ? Boolean(job.video) : video;
   const generatedImage = Boolean(shown) && !shownVideo;
   const canExpand = !active && !imageFailed && generatedImage;
-  const clip = job?.video ? videoOptions(job.settings) : null;
-  const frameRatio = shown
-    ? `${shown.settings.width} / ${shown.settings.height}`
+  const fromWorkflow = Boolean(job?.settings.workflowName);
+  // A workflow sets its own length and steps, so the profile values do not apply.
+  const clip = job?.video && !fromWorkflow ? videoOptions(job.settings) : null;
+  const shownSize = shown ? (measured?.src === source ? measured : jobSize(shown)) : undefined;
+  const size = job && job === shown ? shownSize : job && jobSize(job);
+  function measure(width: number, height: number) {
+    if (!shown || !width || !height) return;
+    setMeasured({ src: source, width, height });
+    recordJobSize(shown.id, width, height);
+  }
+  const frameRatio = shownSize
+    ? `${shownSize.width} / ${shownSize.height}`
     : compact
       ? '4 / 3'
       : '3 / 4';
@@ -147,15 +167,15 @@ export function Result({
       {!compact && (
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           {heading ?? <h2 className="text-sm font-bold">{job ? '최근 생성' : '생성 결과'}</h2>}
-          <span className="flex items-center gap-1.5 text-xs text-muted">
-            <Clock3 size={13} />
-            {job
-              ? new Date(job.createdAt).toLocaleTimeString('ko-KR', {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })
-              : '나만의 장면을 기다리는 중'}
-          </span>
+          {job && (
+            <span className="flex items-center gap-1.5 text-xs text-muted">
+              <Clock3 size={13} />
+              {new Date(job.createdAt).toLocaleTimeString('ko-KR', {
+                hour: '2-digit',
+                minute: '2-digit',
+              })}
+            </span>
+          )}
         </div>
       )}
       <div
@@ -172,13 +192,16 @@ export function Result({
             key={`${source}-${imageRetry}`}
             aria-label={showingFallback ? '직전에 생성한 영상' : '생성한 영상'}
             src={source}
-            width={shown!.settings.width}
-            height={shown!.settings.height}
+            width={shownSize?.width}
+            height={shownSize?.height}
             controls={!active}
             playsInline
             preload="metadata"
             onError={() => setImageFailed(true)}
             onLoadedData={() => setImageFailed(false)}
+            onLoadedMetadata={(e) =>
+              measure(e.currentTarget.videoWidth, e.currentTarget.videoHeight)
+            }
             className={`h-full w-full bg-black object-contain ${active ? 'opacity-35 blur-sm' : ''}`}
           />
         )}
@@ -207,7 +230,11 @@ export function Result({
                 onError={() => {
                   if (!previewImg) setImageFailed(true);
                 }}
-                onLoad={() => setImageFailed(false)}
+                onLoad={(e) => {
+                  setImageFailed(false);
+                  if (!previewImg)
+                    measure(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight);
+                }}
                 className={`h-full w-full object-contain transition-opacity duration-700 ${
                   previewImg ? 'opacity-95' : active ? 'opacity-35 blur-sm' : ''
                 }`}
@@ -231,14 +258,18 @@ export function Result({
               onError={() => {
                 if (!previewImg) setImageFailed(true);
               }}
-              onLoad={() => setImageFailed(false)}
+              onLoad={(e) => {
+                setImageFailed(false);
+                if (!previewImg)
+                  measure(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight);
+              }}
               className={`h-full w-full object-contain transition-opacity duration-700 ${
                 previewImg ? 'opacity-95' : active ? 'opacity-35 blur-sm' : ''
               }`}
             />
           ))}
         {previewImg && (
-          <span className="absolute left-3 top-3 rounded-full bg-olive px-2.5 py-1 text-2xs font-semibold text-white shadow-sm animate-pulse">
+          <span className="absolute left-3 top-3 z-10 rounded-full bg-olive px-2.5 py-1 text-2xs font-semibold text-white shadow-sm animate-pulse">
             실시간 생성 중
           </span>
         )}
@@ -350,20 +381,6 @@ export function Result({
             </button>
           </div>
         )}
-        {!shown && !job && !compact && (
-          <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#172921]/85 to-transparent px-4 pb-4 pt-12 text-white">
-            <p className="font-display text-base font-bold leading-snug">
-              {video ? '한 장면에서' : '상상은 가볍게'}
-              <br />
-              {video ? '움직임이 시작돼요' : '디테일은 원하는 만큼'}
-            </p>
-            <p className="mt-1.5 text-xs text-white/85">
-              {video
-                ? '프롬프트에 장면과 카메라의 움직임을 적어 보세요'
-                : '프롬프트에서 나만의 장면이 시작돼요'}
-            </p>
-          </div>
-        )}
       </div>
       {job && !compact && (
         <div className="flex flex-col gap-3">
@@ -375,9 +392,9 @@ export function Result({
               {job.settings.upscale
                 ? `업스케일 ${job.settings.upscale.sourceWidth} × ${job.settings.upscale.sourceHeight} → `
                 : ''}
-              {job.settings.width} × {job.settings.height}
+              {size && `${size.width} × ${size.height}`}
               {clip && ` | ${clip.seconds}초 ${clip.fps}fps`}
-              {!job.settings.upscale && ` | ${job.settings.steps} steps`}
+              {!job.settings.upscale && !fromWorkflow && ` | ${job.settings.steps} steps`}
             </span>
           </div>
           {job.error && (

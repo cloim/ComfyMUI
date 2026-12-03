@@ -194,7 +194,17 @@ export type Job = {
   requestToken?: string;
   submissionUncertain?: boolean;
   scenario?: { sceneId: string; revision: string };
+  // Size of the saved file, measured when it is shown. A workflow sets its own size, so its
+  // jobs have no size until then.
+  size?: { width: number; height: number };
 };
+
+export function jobSize(job: Pick<Job, 'settings' | 'size'>) {
+  if (job.size) return job.size;
+  return job.settings.workflowName
+    ? undefined
+    : { width: job.settings.width, height: job.settings.height };
+}
 
 // The first saved file of a job: the MP4 of a video job, otherwise the first image.
 export function jobFile(job?: Pick<Job, 'video' | 'videos' | 'images'>): ImageRef | undefined {
