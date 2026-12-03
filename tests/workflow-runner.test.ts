@@ -1,13 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import type { ObjectInfo } from '../src/domain';
+import type { CompiledWorkflow, WidgetSource } from '../src/workflow-runner';
 import {
+  addLoras,
+  arrangeFields,
   compileWorkflow,
+  fieldChoices,
   fieldLabel,
   fieldRole,
   notInstalled,
   promptContext,
+  reorderFields,
   runOverrides,
   suggestFields,
+  switchGroups,
 } from '../src/workflow-runner';
 
 const info = {
@@ -452,5 +458,194 @@ describe('compileWorkflow', () => {
       video: true,
       photo: 'a.png',
     });
+  });
+
+  it('keeps the chosen order when a switch adds fields later', () => {
+    const source = (id: string, value: unknown, extra = {}): WidgetSource => ({
+      id,
+      widget: id.split('#')[1],
+      nodeType: 'sub',
+      title: 'Text to Image',
+      value,
+      promoted: true,
+      targets: ['1'],
+      ...extra,
+    });
+    const prompt = source('30#value', 'a cat', { spec: ['STRING', { multiline: true }] });
+    const seed = source('30#seed_1', 1);
+    const enable = source('30#value_3', false);
+    const off: CompiledWorkflow = { graph: {}, media: 'image', sources: [prompt, seed, enable] };
+    const lora = source('30#lora_name_1', 'style.safetensors');
+    const on: CompiledWorkflow = { ...off, sources: [prompt, seed, enable, lora] };
+
+    expect(arrangeFields(off, {})).toEqual(['30#value', '30#seed_1', '30#value_3']);
+    const order = reorderFields(off, {}, ['30#value_3', '30#value', '30#seed_1']);
+    // The LoRA field appears with the switch, after the field before it in the suggestion.
+    expect(arrangeFields(on, { order })).toEqual([
+      '30#value_3',
+      '30#lora_name_1',
+      '30#value',
+      '30#seed_1',
+    ]);
+    // Moving fields while the LoRA is on keeps it placed when it is off again.
+    const next = reorderFields(on, { order }, [
+      '30#value',
+      '30#value_3',
+      '30#lora_name_1',
+      '30#seed_1',
+    ]);
+    expect(arrangeFields(off, { order: next })).toEqual(['30#value', '30#value_3', '30#seed_1']);
+    expect(arrangeFields(on, { order: next, hidden: ['30#lora_name_1'] })).toEqual([
+      '30#value',
+      '30#value_3',
+      '30#seed_1',
+    ]);
+    // A fixed list saved before hides nothing that is suggested now; the rest follow the
+    // field before them in the suggestion.
+    expect(arrangeFields(on, { fields: ['30#seed_1', '30#value'] })).toEqual([
+      '30#seed_1',
+      '30#value_3',
+      '30#lora_name_1',
+      '30#value',
+    ]);
+  });
+
+  it('chains added LoRAs after the workflow LoRA and groups what its switch turns on', () => {
+    const loraInfo = {
+      ...info,
+      PrimitiveBoolean: { input: { required: { value: ['BOOLEAN', {}] } }, output: ['BOOLEAN'] },
+      ComfySwitchNode: {
+        input: {
+          required: { switch: ['BOOLEAN', {}] },
+          optional: { on_false: ['*', { lazy: true }], on_true: ['*', { lazy: true }] },
+        },
+        output: ['*'],
+      },
+      LoraLoaderModelOnly: {
+        input: {
+          required: {
+            model: ['MODEL', {}],
+            lora_name: [['a.safetensors', 'b.safetensors'], {}],
+            strength_model: ['FLOAT', { default: 1 }],
+          },
+        },
+        output: ['MODEL'],
+      },
+    } as unknown as ObjectInfo;
+    const document = {
+      nodes: [
+        { id: 1, type: 'CheckpointLoaderSimple', widgets_values: ['model.safetensors'] },
+        {
+          id: 2,
+          type: 'LoraLoaderModelOnly',
+          inputs: [{ name: 'model', link: 1 }],
+          widgets_values: ['a.safetensors', 0.8],
+        },
+        { id: 3, type: 'PrimitiveBoolean', title: 'Enable LoRA', widgets_values: [false] },
+        {
+          id: 4,
+          type: 'ComfySwitchNode',
+          inputs: [
+            { name: 'on_false', link: 2 },
+            { name: 'on_true', link: 3 },
+            { name: 'switch', link: 4, widget: { name: 'switch' } },
+          ],
+          widgets_values: [false],
+        },
+        { id: 5, type: 'PreviewAny', inputs: [{ name: 'source', link: 5 }] },
+      ],
+      links: [
+        [1, 1, 0, 2, 0, 'MODEL'],
+        [2, 1, 0, 4, 0, 'MODEL'],
+        [3, 2, 0, 4, 1, 'MODEL'],
+        [4, 3, 0, 4, 2, 'BOOLEAN'],
+        [5, 4, 0, 5, 0, 'MODEL'],
+      ],
+    };
+    const prefs = { added: ['3#value', '2#lora_name', '2#strength_model'] };
+    const off = compileWorkflow(document, loraInfo);
+    // Off, the LoRA does not run, so nothing is added to it.
+    expect(addLoras(off.graph, [{ name: 'b.safetensors', strength: 0.5 }])).toBe(off.graph);
+    const groups = switchGroups(document, loraInfo, {}, off, prefs);
+    expect(groups.get('3#value')).toEqual({
+      fields: ['2#lora_name', '2#strength_model'],
+      lora: true,
+    });
+
+    const values = { '3#value': true };
+    const on = compileWorkflow(document, loraInfo, values);
+    expect(switchGroups(document, loraInfo, values, on, prefs)).toEqual(groups);
+    const graph = addLoras(on.graph, [
+      { name: 'b.safetensors', strength: 0.5 },
+      { name: 'a.safetensors', strength: -1 },
+    ]);
+    expect(graph['cm-lora-1'].inputs).toEqual({
+      model: ['2', 0],
+      lora_name: 'b.safetensors',
+      strength_model: 0.5,
+    });
+    expect(graph['cm-lora-2'].inputs.model).toEqual(['cm-lora-1', 0]);
+    expect(graph['5'].inputs.source).toEqual(['cm-lora-2', 0]);
+    expect(graph['2'].inputs.model).toEqual(['1', 0]);
+    expect(on.graph['5'].inputs.source).toEqual(['2', 0]);
+  });
+
+  it('keeps a LoRA trigger word apart from the prompt', () => {
+    const text = (extra: Partial<WidgetSource>): WidgetSource => ({
+      id: '30#string_b_1',
+      widget: 'string_b_1',
+      nodeType: 'sub',
+      title: 'Text to Image',
+      spec: ['STRING', { multiline: true }],
+      value: 'ink style',
+      promoted: true,
+      targets: ['30:27'],
+      ...extra,
+    });
+    const trigger = text({ label: 'lora_trigger_word' });
+    expect(fieldRole(trigger, {})).toBe('trigger');
+    expect(fieldLabel(trigger, 'trigger')).toBe('LoRA 트리거 단어');
+    expect(fieldRole(text({ customTitle: 'Concatenate Text (LoRA Trigger Word)' }), {})).toBe(
+      'trigger',
+    );
+    expect(fieldRole(text({ label: 'prompt' }), {})).toBe('prompt');
+    const c: CompiledWorkflow = { graph: {}, media: 'image', sources: [trigger] };
+    expect(suggestFields(c)).toEqual(['30#string_b_1']);
+  });
+
+  it('offers the models of the family the workflow was saved with', () => {
+    const models = [
+      'Flux1.D/flux1-dev.safetensors',
+      'Krea2/krea2_turbo_fp8.safetensors',
+      'Krea2/other-mix.safetensors',
+      'Qwen/qwen_image.safetensors',
+      'misc.safetensors',
+    ];
+    const model = (value: string, widget = 'unet_name_1'): WidgetSource => ({
+      id: `30#${widget}`,
+      widget,
+      nodeType: 'sub',
+      title: 'Text to Image',
+      spec: [models, {}],
+      value,
+      targets: ['30:1'],
+    });
+    // The saved model need not be installed to tell the family.
+    const krea = model('Krea2/krea2_turbo_int8.safetensors');
+    expect(fieldChoices(krea, krea.value)).toEqual([
+      'Krea2/krea2_turbo_fp8.safetensors',
+      'Krea2/other-mix.safetensors',
+    ]);
+    // A model picked from elsewhere stays listed, and a model the user assigned joins.
+    expect(fieldChoices(krea, 'misc.safetensors', { 'model:misc.safetensors': 'krea2' })).toContain(
+      'misc.safetensors',
+    );
+    // Unknown family: same folder, else everything.
+    expect(fieldChoices(model('Qwen/edit.safetensors'), '')).toEqual([
+      'Qwen/qwen_image.safetensors',
+    ]);
+    expect(fieldChoices(model('Elsewhere/x.safetensors'), '')).toEqual(models);
+    // Other lists are left alone.
+    expect(fieldChoices(model('Krea2/a.safetensors', 'vae_name'), '')).toEqual(models);
   });
 });

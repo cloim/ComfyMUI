@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ChevronDown,
+  ChevronUp,
   ListChecks,
+  Plus,
   RefreshCw,
   Sparkles,
+  Trash2,
   Upload,
   WandSparkles,
-  Workflow as WorkflowIcon,
 } from 'lucide-react';
 import { useDatabaseState } from '../db-state';
 import { useStudioSelector } from '../studio';
@@ -14,31 +16,53 @@ import { imageUrl, uploadImage } from '../api';
 import { newId, randomSeed, type ImageRef } from '../domain';
 import { assistEncoder, NO_TEXT_ENCODER, writePrompt } from '../assist';
 import {
+  addLoras,
   compileWorkflow,
   editable,
   fieldLabel,
   fieldRole,
   listWorkflows,
   loadWorkflow,
+  loraAnchor,
+  loraNodeOf,
+  arrangeFields,
+  fieldChoices,
+  fieldPrefs,
   notInstalled,
   promptContext,
+  reorderFields,
   runOverrides,
   specChoices,
   suggestFields,
+  switchGroups,
   type CompiledWorkflow,
+  type ExtraLora,
+  type FieldPrefs,
   type FieldRole,
+  type SwitchGroup,
   type WidgetSource,
   type WorkflowEntry,
 } from '../workflow-runner';
-import { Field, IconButton, Modal, Numeric, Section, SelectControl, Spinner } from './ui';
+import {
+  Field,
+  IconButton,
+  Modal,
+  Numeric,
+  Section,
+  SelectControl,
+  Slider,
+  SortableList,
+  Spinner,
+} from './ui';
 import { DraftInput, DraftTextarea } from './DraftField';
+import { HeaderActions } from './HeaderActions';
 
-// What the user chose for one saved workflow: shown fields (absent = suggested ones),
-// entered values and the per-seed "new seed every run" switch. A prompt field is written
+// What the user chose for one saved workflow: changes to the suggested fields and their
+// order (see FieldPrefs), entered values and the per-seed "new seed every run" switch. A prompt field is written
 // from a Korean request (`intents`) unless switched to `direct`; `converted` is the request
-// the current prompt text was written from.
-type WorkflowInputs = {
-  fields?: string[];
+// the current prompt text was written from. `loras` are chained after the workflow's LoRA.
+type WorkflowInputs = FieldPrefs & {
+  loras?: ExtraLora[];
   values: Record<string, unknown>;
   random: Record<string, boolean>;
   intents?: Record<string, string>;
@@ -48,17 +72,27 @@ type WorkflowInputs = {
 const emptyInputs: WorkflowInputs = { values: {}, random: {} };
 
 export function WorkflowRunner() {
-  const { base, connected, info, generate, busy, settings, notify, textEncoder } =
-    useStudioSelector((s) => ({
-      base: s.connection.base,
-      connected: s.connectionState === 'connected',
-      info: s.info,
-      generate: s.generate,
-      busy: s.busy,
-      settings: s.settings,
-      notify: s.notify,
-      textEncoder: s.textEncoder,
-    }));
+  const {
+    base,
+    connected,
+    info,
+    generate,
+    busy,
+    settings,
+    notify,
+    textEncoder,
+    familyAssignments,
+  } = useStudioSelector((s) => ({
+    base: s.connection.base,
+    connected: s.connectionState === 'connected',
+    info: s.info,
+    generate: s.generate,
+    busy: s.busy,
+    settings: s.settings,
+    notify: s.notify,
+    textEncoder: s.textEncoder,
+    familyAssignments: s.familyAssignments,
+  }));
   const [path, setPath] = useDatabaseState<string>('cm-workflow-path', '');
   const [saved, setSaved] = useDatabaseState<Record<string, WorkflowInputs>>(
     'cm-workflow-inputs',
@@ -119,34 +153,130 @@ export function WorkflowRunner() {
     () => new Map((compiled?.sources || []).map((s) => [s.id, s])),
     [compiled],
   );
-  const fields = compiled
-    ? (inputs.fields ?? suggestFields(compiled)).filter((id) => sources.has(id))
-    : [];
+  const fields = compiled ? arrangeFields(compiled, inputs) : [];
   const roles = new Map(
     compiled ? compiled.sources.map((s) => [s.id, fieldRole(s, compiled.graph)]) : [],
   );
   const labels = uniqueLabels(fields.map((id) => fieldLabel(sources.get(id)!, roles.get(id)!)));
   const valueOf = (s: WidgetSource) =>
     Object.hasOwn(inputs.values, s.id) ? inputs.values[s.id] : s.value;
+  // Extra LoRAs need a LoRA in the workflow to follow; while it is switched off they rest.
+  const anchor = compiled ? loraAnchor(compiled.graph) : undefined;
+  const loraChoices =
+    anchor && info
+      ? specChoices(info[compiled!.graph[anchor].class_type]?.input.required?.lora_name).filter(
+          (c): c is string => typeof c === 'string',
+        )
+      : [];
+  const extraLoras = anchor ? inputs.loras || [] : [];
+  const setLoras = (loras: ExtraLora[]) => update((current) => ({ ...current, loras }));
+  // Each shown on/off field with the fields that show only while it is on. A field under
+  // several switches belongs to the innermost one.
+  const groups = useMemo(
+    () =>
+      compiled && loaded && info
+        ? switchGroups(loaded.data, info, inputs.values, compiled, inputs)
+        : new Map<string, SwitchGroup>(),
+    [compiled, loaded, info, inputs],
+  );
+  const owner = new Map<string, string>();
+  for (const id of fields) {
+    let best: string | undefined;
+    for (const [toggle, group] of groups)
+      if (
+        toggle !== id &&
+        group.fields.includes(id) &&
+        (!best || groups.get(best)!.fields.length > group.fields.length)
+      )
+        best = toggle;
+    if (best) owner.set(id, best);
+  }
+  // The workflow's own LoRAs show as cards like the added ones: the file with the strengths
+  // set on the same node.
+  const loraCards = new Map<string, string[]>();
+  for (const id of fields) {
+    const node = compiled && loraNodeOf(compiled.graph, sources.get(id)!);
+    if (!node || !/^lora_name(_\d+)?$/.test(sources.get(id)!.widget)) continue;
+    loraCards.set(
+      id,
+      fields.filter(
+        (x) =>
+          /^strength_(model|clip)(_\d+)?$/.test(sources.get(x)!.widget) &&
+          loraNodeOf(compiled!.graph, sources.get(x)!) === node,
+      ),
+    );
+  }
+  const inCard = new Set([...loraCards.values()].flat());
+  const cardLabel = (id: string) =>
+    loraCards.size > 1 ? `LoRA ${[...loraCards.keys()].indexOf(id) + 1}` : 'LoRA';
+  // The added LoRAs show below the workflow's own LoRA fields, else in the group of the
+  // switch that turns that LoRA on, else last.
+  const loraField = anchor
+    ? [...fields]
+        .reverse()
+        .find(
+          (id) =>
+            !inCard.has(id) &&
+            (sources.get(id)!.targets.includes(anchor) || id.startsWith(`${anchor}#`)),
+        )
+    : undefined;
+  const loraGroup = loraField
+    ? undefined
+    : [...groups]
+        .filter(([, group]) => group.lora)
+        .sort(([, a], [, b]) => a.fields.length - b.fields.length)[0]?.[0];
+  const loraPlaced = Boolean(loraField || loraGroup);
+  const loraBlock = anchor && (
+    <ExtraLoras
+      key="extra-loras"
+      loras={extraLoras}
+      choices={loraChoices}
+      used={[compiled!.graph[anchor].inputs.lora_name as string]}
+      onChange={setLoras}
+    />
+  );
 
   function update(change: (current: WorkflowInputs) => WorkflowInputs) {
     setSaved((all) => ({ ...all, [path]: change(all[path] || emptyInputs) }));
   }
   const setValue = (id: string, value: unknown) =>
     update((current) => ({ ...current, values: { ...current.values, [id]: value } }));
-  // Values are kept only for shown fields; a hidden field runs with the workflow's value.
-  function setFields(next: string[] | undefined) {
-    const shown = new Set(next ?? (compiled ? suggestFields(compiled) : []));
+  // A field turned off loses its entries, so it runs with the workflow's value again.
+  function forget(current: WorkflowInputs, gone: (id: string) => boolean): WorkflowInputs {
     const keep = <T,>(map: Record<string, T> = {}) =>
-      Object.fromEntries(Object.entries(map).filter(([id]) => shown.has(id)));
-    update((current) => ({
-      ...(next && { fields: next }),
+      Object.fromEntries(Object.entries(map).filter(([id]) => !gone(id)));
+    return {
+      ...current,
       values: keep(current.values),
       random: keep(current.random),
       intents: keep(current.intents),
       converted: keep(current.converted),
       direct: keep(current.direct),
-    }));
+    };
+  }
+  // The earlier fixed `fields` list is replaced by the equivalent changes on first edit.
+  const prefsOf = ({ fields: _fields, ...current }: WorkflowInputs) => ({
+    ...current,
+    ...fieldPrefs(compiled!, { fields: _fields, ...current }),
+  });
+  function toggleField(id: string, on: boolean) {
+    update((current) => {
+      const prefs = prefsOf(current);
+      const next = {
+        ...prefs,
+        added: [...prefs.added.filter((x) => x !== id), ...(on ? [id] : [])],
+        hidden: [...prefs.hidden.filter((x) => x !== id), ...(on ? [] : [id])],
+      };
+      return on ? next : forget(next, (x) => x === id);
+    });
+  }
+  const reorder = (shown: string[]) =>
+    update((current) => ({ ...prefsOf(current), order: reorderFields(compiled!, current, shown) }));
+  function resetFields() {
+    const suggested = new Set(suggestFields(compiled!));
+    update(({ fields: _f, order: _o, added: _a, hidden: _h, ...current }) =>
+      forget(current, (id) => !suggested.has(id)),
+    );
   }
   const korean = (id: string) =>
     roles.get(id) === 'prompt' && Boolean(encoder) && !inputs.direct?.[id];
@@ -166,7 +296,10 @@ export function WorkflowRunner() {
     try {
       for (const id of ids) {
         setWriting(id);
-        const context = promptContext(compiled, inputs.values);
+        const context = promptContext(
+          { ...compiled, graph: addLoras(compiled.graph, extraLoras) },
+          inputs.values,
+        );
         const text = await writePrompt(
           base,
           encoder,
@@ -233,6 +366,9 @@ export function WorkflowRunner() {
           .map((s) => fieldLabel(s, roles.get(s.id)!))
           .join(', ')}. 입력 항목 편집에서 설치된 항목으로 바꿔 주세요`,
       );
+    const absent = extraLoras.filter((l) => !loraChoices.includes(l.name));
+    if (absent.length)
+      return notify(`서버에 없는 LoRA가 있어요: ${absent.map((l) => l.name).join(', ')}`);
     setRunning(true);
     try {
       // Requests are written once, then every run of the batch uses the same prompts.
@@ -254,7 +390,7 @@ export function WorkflowRunner() {
         const ok = await generate(
           {
             ...settings,
-            workflow: graph,
+            workflow: addLoras(graph, extraLoras),
             workflowName: path,
             positive: prompt || '',
             negative: '',
@@ -282,57 +418,147 @@ export function WorkflowRunner() {
     }
   }
 
+  // An on/off field and the fields it brings show together in a bordered group.
+  function renderItem(id: string): ReactNode {
+    if (inCard.has(id)) return null;
+    const index = fields.indexOf(id);
+    const source = sources.get(id)!;
+    const strengths = loraCards.get(id) || [];
+    const both = strengths.length > 1;
+    const field =
+      loraCards.has(id) && typeof valueOf(source) === 'string' ? (
+        <LoraCard
+          key={id}
+          label={cardLabel(id)}
+          name={valueOf(source) as string}
+          choices={fieldChoices(source, valueOf(source), familyAssignments)}
+          onName={(name) => setValue(id, name)}
+          strengths={strengths.map((x) => ({
+            label: `${cardLabel(id)} ${both ? (/clip/.test(x) ? 'CLIP 강도' : '모델 강도') : '강도'}`,
+            value: Number(valueOf(sources.get(x)!)),
+            onChange: (value) => setValue(x, value),
+          }))}
+        />
+      ) : roles.get(id) === 'prompt' && encoder && typeof valueOf(source) === 'string' ? (
+        <PromptField
+          key={id}
+          label={labels[index]}
+          korean={korean(id)}
+          intent={intentOf(id)}
+          prompt={valueOf(source) as string}
+          stale={stale([id]).length > 0}
+          writing={writing === id}
+          disabled={Boolean(writing) || running}
+          onKorean={(on) =>
+            update((current) => ({
+              ...current,
+              direct: { ...current.direct, [id]: !on },
+            }))
+          }
+          onIntent={(text) =>
+            update((current) => ({
+              ...current,
+              intents: { ...current.intents, [id]: text },
+            }))
+          }
+          // An edited prompt stands for the current request and is kept.
+          onPrompt={(text) =>
+            update((current) => ({
+              ...current,
+              values: { ...current.values, [id]: text },
+              converted: { ...current.converted, [id]: current.intents?.[id] ?? '' },
+            }))
+          }
+          onPreview={() => void preview(id)}
+        />
+      ) : (
+        <WorkflowField
+          key={id}
+          source={source}
+          role={roles.get(id)!}
+          label={labels[index]}
+          value={valueOf(source)}
+          choices={fieldChoices(source, valueOf(source), familyAssignments)}
+          random={inputs.random[id] ?? source.control === 'randomize'}
+          base={base}
+          uploading={uploading === id}
+          onChange={(value) => setValue(id, value)}
+          onRandom={(random) =>
+            update((current) => ({
+              ...current,
+              random: { ...current.random, [id]: random },
+            }))
+          }
+          onUpload={(file) => void upload(source, file)}
+        />
+      );
+    const lora = id === loraField ? loraBlock : null;
+    if (!groups.has(id)) return [field, lora];
+    return (
+      <div
+        key={`group-${id}`}
+        role="group"
+        aria-label={labels[index]}
+        className="flex min-w-0 flex-col gap-3.5 rounded-lg border border-line p-2.5"
+      >
+        {field}
+        {lora}
+        {fields.filter((x) => owner.get(x) === id).map(renderItem)}
+        {loraGroup === id && loraBlock}
+      </div>
+    );
+  }
+
   const folders = groupByFolder(list || []);
   const ready = connected && Boolean(compiled) && !busy && !running && !uploading && !writing;
   return (
     <>
-      <Section
-        title="워크플로"
-        icon={WorkflowIcon}
-        action={
+      {/* The workflow list and refresh share one row; the 워크플로 tab above names it. */}
+      <section className="panel">
+        <div className="flex min-w-0 items-center gap-2" data-ui-audit-row>
+          <div className="min-w-0 flex-1">
+            <SelectControl
+              aria-label="ComfyUI 워크플로"
+              value={path}
+              disabled={!connected || !list}
+              onChange={(e) => setPath(e.target.value)}
+            >
+              <option value="">{list ? '워크플로를 선택해 주세요' : '목록을 불러오는 중'}</option>
+              {path && list && !list.some((e) => e.path === path) && (
+                <option value={path}>{path} (찾을 수 없음)</option>
+              )}
+              {folders.map(([folder, entries]) =>
+                folder ? (
+                  <optgroup key={folder} label={folder}>
+                    {entries.map((e) => (
+                      <option key={e.path} value={e.path}>
+                        {e.path.slice(folder.length + 1).replace(/\.json$/i, '')}
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : (
+                  entries.map((e) => (
+                    <option key={e.path} value={e.path}>
+                      {e.path.replace(/\.json$/i, '')}
+                    </option>
+                  ))
+                ),
+              )}
+            </SelectControl>
+          </div>
           <IconButton
             icon={RefreshCw}
             label="워크플로 목록 새로고침"
+            className="h-9 w-9 shrink-0"
             disabled={!connected}
             onClick={() => setRevision((r) => r + 1)}
           />
-        }
-      >
-        <Field
-          label="ComfyUI 워크플로"
-          hint={
-            list && !list.length ? 'ComfyUI에서 워크플로를 저장하면 여기에 표시돼요' : undefined
-          }
-        >
-          <SelectControl
-            aria-label="ComfyUI 워크플로"
-            value={path}
-            disabled={!connected || !list}
-            onChange={(e) => setPath(e.target.value)}
-          >
-            <option value="">{list ? '워크플로를 선택해 주세요' : '목록을 불러오는 중'}</option>
-            {path && list && !list.some((e) => e.path === path) && (
-              <option value={path}>{path} (찾을 수 없음)</option>
-            )}
-            {folders.map(([folder, entries]) =>
-              folder ? (
-                <optgroup key={folder} label={folder}>
-                  {entries.map((e) => (
-                    <option key={e.path} value={e.path}>
-                      {e.path.slice(folder.length + 1).replace(/\.json$/i, '')}
-                    </option>
-                  ))}
-                </optgroup>
-              ) : (
-                entries.map((e) => (
-                  <option key={e.path} value={e.path}>
-                    {e.path.replace(/\.json$/i, '')}
-                  </option>
-                ))
-              ),
-            )}
-          </SelectControl>
-        </Field>
+        </div>
+        {list && !list.length && (
+          <p className="mt-2 text-2xs text-muted">
+            ComfyUI에서 워크플로를 저장하면 여기에 표시돼요
+          </p>
+        )}
         {!connected && (
           <p className="mt-2 text-2xs text-muted">연결 설정에서 ComfyUI 서버를 연결해 주세요</p>
         )}
@@ -351,7 +577,7 @@ export function WorkflowRunner() {
             <Spinner /> 워크플로를 불러오는 중
           </p>
         )}
-      </Section>
+      </section>
       {compiled && (
         <Section
           title="입력"
@@ -368,112 +594,60 @@ export function WorkflowRunner() {
                 표시할 입력이 없어요. 입력 항목 편집에서 바꿀 값을 골라 주세요
               </p>
             )}
-            {fields.map((id, index) => {
-              const source = sources.get(id)!;
-              if (roles.get(id) === 'prompt' && encoder && typeof valueOf(source) === 'string')
-                return (
-                  <PromptField
-                    key={id}
-                    label={labels[index]}
-                    korean={korean(id)}
-                    intent={intentOf(id)}
-                    prompt={valueOf(source) as string}
-                    stale={stale([id]).length > 0}
-                    writing={writing === id}
-                    disabled={Boolean(writing) || running}
-                    onKorean={(on) =>
-                      update((current) => ({
-                        ...current,
-                        direct: { ...current.direct, [id]: !on },
-                      }))
-                    }
-                    onIntent={(text) =>
-                      update((current) => ({
-                        ...current,
-                        intents: { ...current.intents, [id]: text },
-                      }))
-                    }
-                    // An edited prompt stands for the current request and is kept.
-                    onPrompt={(text) =>
-                      update((current) => ({
-                        ...current,
-                        values: { ...current.values, [id]: text },
-                        converted: { ...current.converted, [id]: current.intents?.[id] ?? '' },
-                      }))
-                    }
-                    onPreview={() => void preview(id)}
-                  />
-                );
-              return (
-                <WorkflowField
-                  key={id}
-                  source={source}
-                  role={roles.get(id)!}
-                  label={labels[index]}
-                  value={valueOf(source)}
-                  random={inputs.random[id] ?? source.control === 'randomize'}
-                  base={base}
-                  uploading={uploading === id}
-                  onChange={(value) => setValue(id, value)}
-                  onRandom={(random) =>
-                    update((current) => ({
-                      ...current,
-                      random: { ...current.random, [id]: random },
-                    }))
-                  }
-                  onUpload={(file) => void upload(source, file)}
-                />
-              );
-            })}
+            {fields.filter((id) => !owner.has(id)).map(renderItem)}
+            {!loraPlaced && loraBlock}
           </div>
-          <div className="mt-4 flex items-center justify-end gap-2 border-t border-line pt-3.5">
-            {writing && (
-              <button
-                type="button"
-                className="btn-secondary shrink-0"
-                onClick={() => writeAbort.current?.abort()}
-              >
-                준비 취소
-              </button>
-            )}
-            <p aria-live="polite" className="min-w-0 flex-1 text-2xs leading-relaxed text-muted">
-              {writing
-                ? '프롬프트를 쓰고 있어요'
-                : compiled.media === 'video'
-                  ? '영상을 만드는 워크플로예요'
-                  : ''}
-            </p>
-            <label className="relative w-[72px] shrink-0" title="2회 이상이면 이어서 생성">
-              <input
-                type="number"
-                inputMode="numeric"
-                min={1}
-                max={20}
-                step={1}
-                aria-label="생성 횟수"
-                value={countText}
-                onChange={(e) => setCountText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && ready) void run();
-                }}
-                className="field pr-6 text-center font-mono [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-              />
-              <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-2xs text-muted">
-                회
-              </span>
-            </label>
-            <button
-              type="button"
-              data-testid="workflow-generate"
-              className="btn-primary flex shrink-0 items-center gap-1.5"
-              disabled={!ready}
-              onClick={() => void run()}
-            >
-              {running || busy ? <Spinner /> : <Sparkles size={15} />}
-              만들기
-            </button>
-          </div>
+          {/* Count and 만들기 sit in the top bar; what the run is doing shows here. */}
+          {(writing || compiled.media === 'video') && (
+            <div className="mt-4 flex items-center gap-2 border-t border-line pt-3.5">
+              <p aria-live="polite" className="min-w-0 flex-1 text-2xs leading-relaxed text-muted">
+                {writing ? '프롬프트를 쓰고 있어요' : '영상을 만드는 워크플로예요'}
+              </p>
+              {writing && (
+                <button
+                  type="button"
+                  className="btn-secondary shrink-0"
+                  onClick={() => writeAbort.current?.abort()}
+                >
+                  준비 취소
+                </button>
+              )}
+            </div>
+          )}
         </Section>
+      )}
+      {compiled && (
+        <HeaderActions>
+          <label className="relative w-[72px] shrink-0" title="2회 이상이면 이어서 생성">
+            <input
+              type="number"
+              inputMode="numeric"
+              min={1}
+              max={20}
+              step={1}
+              aria-label="생성 횟수"
+              value={countText}
+              onChange={(e) => setCountText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing && ready) void run();
+              }}
+              className="field pr-6 text-center font-mono [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+            />
+            <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-2xs text-muted">
+              회
+            </span>
+          </label>
+          <button
+            type="button"
+            data-testid="workflow-generate"
+            className="btn-primary flex shrink-0 items-center gap-1.5"
+            disabled={!ready}
+            onClick={() => void run()}
+          >
+            {running || busy ? <Spinner /> : <Sparkles size={15} />}
+            만들기
+          </button>
+        </HeaderActions>
       )}
       {compiled && (
         <FieldEditor
@@ -481,11 +655,132 @@ export function WorkflowRunner() {
           onClose={() => setEditing(false)}
           workflow={compiled}
           fields={fields}
-          customized={Boolean(inputs.fields)}
-          onChange={setFields}
+          customized={Boolean(
+            inputs.fields || inputs.order || inputs.added?.length || inputs.hidden?.length,
+          )}
+          onToggle={toggleField}
+          onReorder={reorder}
+          onReset={resetFields}
         />
       )}
     </>
+  );
+}
+
+// One LoRA: the file and its strengths. Added LoRAs can be removed.
+function LoraCard({
+  label,
+  name,
+  choices,
+  onName,
+  strengths,
+  onRemove,
+}: {
+  label: string;
+  name: string;
+  choices: string[];
+  onName: (name: string) => void;
+  strengths: { label: string; value: number; onChange: (value: number) => void }[];
+  onRemove?: () => void;
+}) {
+  const missing = !choices.includes(name);
+  return (
+    <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-line p-2.5">
+      <div className="flex min-h-4 items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-ink/80">{label}</span>
+        {onRemove && (
+          <IconButton
+            icon={Trash2}
+            danger
+            className="-my-1.5 -mr-1"
+            label={`${label} 제거`}
+            onClick={onRemove}
+          />
+        )}
+      </div>
+      <SelectControl
+        aria-label={label}
+        value={name}
+        className={missing ? 'border-red-300 bg-red-50' : ''}
+        onChange={(e) => onName(e.target.value)}
+      >
+        {missing && (
+          <option value={name} disabled>
+            {name} (서버에 없음)
+          </option>
+        )}
+        {choices.map((choice) => (
+          <option key={choice} value={choice}>
+            {choice}
+          </option>
+        ))}
+      </SelectControl>
+      {missing && (
+        <p className="text-2xs text-red-700">서버에 없는 값이에요. 설치된 항목을 골라 주세요</p>
+      )}
+      {strengths.map((strength) => (
+        <Slider
+          key={strength.label}
+          label={strength.label}
+          value={strength.value}
+          onChange={strength.onChange}
+        />
+      ))}
+    </div>
+  );
+}
+
+// LoRAs added after the workflow's own LoRA, each with a strength for the model.
+function ExtraLoras({
+  loras,
+  choices,
+  used,
+  onChange,
+}: {
+  loras: ExtraLora[];
+  choices: string[];
+  used: string[];
+  onChange: (loras: ExtraLora[]) => void;
+}) {
+  const change = (index: number, lora: Partial<ExtraLora>) =>
+    onChange(loras.map((item, i) => (i === index ? { ...item, ...lora } : item)));
+  function add() {
+    const taken = [...used, ...loras.map((l) => l.name)];
+    const name = choices.find((c) => !taken.includes(c)) ?? choices[0];
+    onChange([...loras, { name, strength: 1 }]);
+  }
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      {loras.map((lora, index) => {
+        const label = `추가 LoRA ${index + 1}`;
+        return (
+          <LoraCard
+            key={index}
+            label={label}
+            name={lora.name}
+            choices={choices}
+            onName={(name) => change(index, { name })}
+            strengths={[
+              {
+                label: `${label} 강도`,
+                value: lora.strength,
+                onChange: (strength) => change(index, { strength }),
+              },
+            ]}
+            onRemove={() => onChange(loras.filter((_, i) => i !== index))}
+          />
+        );
+      })}
+      <button
+        type="button"
+        className="btn-secondary flex items-center gap-1.5 self-start"
+        disabled={!choices.length || loras.length >= 20}
+        onClick={add}
+      >
+        <Plus size={14} aria-hidden="true" />
+        LoRA 추가
+      </button>
+    </div>
   );
 }
 
@@ -519,6 +814,7 @@ function WorkflowField({
   role,
   label,
   value,
+  choices,
   random,
   base,
   uploading,
@@ -530,6 +826,7 @@ function WorkflowField({
   role: FieldRole;
   label: string;
   value: unknown;
+  choices: string[];
   random: boolean;
   base: string;
   uploading: boolean;
@@ -581,13 +878,13 @@ function WorkflowField({
         {label}
         <input
           type="checkbox"
-          className="h-4 w-4 shrink-0 accent-olive"
+          role="switch"
+          className="toggle"
           checked={value}
           onChange={(e) => onChange(e.target.checked)}
         />
       </label>
     );
-  const choices = specChoices(spec).filter((c): c is string => typeof c === 'string');
   if (choices.length) {
     const missing = notInstalled(source, value);
     return (
@@ -628,8 +925,9 @@ function WorkflowField({
             매번 새로운 Seed
             <input
               type="checkbox"
+              role="switch"
               aria-label={`${label} 매번 새로 만들기`}
-              className="h-4 w-4 accent-olive"
+              className="toggle"
               checked={random}
               onChange={(e) => onRandom(e.target.checked)}
             />
@@ -649,7 +947,7 @@ function WorkflowField({
   if (typeof value !== 'string') return null;
   return (
     <Field label={label}>
-      {role === 'prompt' || role === 'negative' || spec?.[1]?.multiline ? (
+      {role === 'prompt' || role === 'negative' || (spec?.[1]?.multiline && role !== 'trigger') ? (
         <DraftTextarea
           aria-label={label}
           className={`field resize-y leading-relaxed ${role === 'prompt' ? 'min-h-24' : 'min-h-16 text-xs'}`}
@@ -765,19 +1063,33 @@ function FieldEditor({
   workflow,
   fields,
   customized,
-  onChange,
+  onToggle,
+  onReorder,
+  onReset,
 }: {
   open: boolean;
   onClose: () => void;
   workflow: CompiledWorkflow;
   fields: string[];
   customized: boolean;
-  onChange: (fields: string[] | undefined) => void;
+  onToggle: (id: string, on: boolean) => void;
+  onReorder: (shown: string[]) => void;
+  onReset: () => void;
 }) {
   const groups = new Map<string, WidgetSource[]>();
   for (const source of workflow.sources.filter(editable)) {
     groups.set(source.title, [...(groups.get(source.title) || []), source]);
   }
+  const byId = new Map(workflow.sources.map((s) => [s.id, s]));
+  const labels = uniqueLabels(
+    fields.map((id) => fieldLabel(byId.get(id)!, fieldRole(byId.get(id)!, workflow.graph))),
+  );
+  const labelOf = (id: string) => labels[fields.indexOf(id)] || id;
+  const move = (index: number, by: number) => {
+    const next = [...fields];
+    [next[index], next[index + by]] = [next[index + by], next[index]];
+    onReorder(next);
+  };
   return (
     <Modal
       title="입력 항목 편집"
@@ -792,7 +1104,7 @@ function FieldEditor({
             className="btn-secondary"
             disabled={!customized}
             data-modal-no-cancel
-            onClick={() => onChange(undefined)}
+            onClick={onReset}
           >
             추천 항목으로 되돌리기
           </button>
@@ -802,6 +1114,48 @@ function FieldEditor({
         </>
       }
     >
+      {fields.length > 0 && (
+        <section className="mb-4">
+          <h3 className="mb-1 text-xs font-semibold">표시 순서</h3>
+          <p className="mb-2 text-2xs leading-relaxed text-muted">
+            손잡이를 끌거나 화살표로 만들기 화면에 보일 순서를 바꿔요
+          </p>
+          <SortableList
+            label="표시 순서"
+            className="flex flex-col gap-1"
+            items={fields}
+            getItemLabel={labelOf}
+            onReorder={onReorder}
+            renderItem={(id, handle) => {
+              const index = fields.indexOf(id);
+              return (
+                <div className="flex min-h-11 min-w-0 items-center gap-1 rounded-lg border border-line bg-white pr-1">
+                  {handle}
+                  <span className="min-w-0 flex-1 py-1.5">
+                    <span className="block truncate text-xs font-medium">{labelOf(id)}</span>
+                    <span className="block truncate text-2xs text-muted">
+                      {byId.get(id)?.title} · {byId.get(id)?.widget}
+                    </span>
+                  </span>
+                  <IconButton
+                    icon={ChevronUp}
+                    label={`${labelOf(id)} 위로`}
+                    disabled={index === 0}
+                    onClick={() => move(index, -1)}
+                  />
+                  <IconButton
+                    icon={ChevronDown}
+                    label={`${labelOf(id)} 아래로`}
+                    disabled={index === fields.length - 1}
+                    onClick={() => move(index, 1)}
+                  />
+                </div>
+              );
+            }}
+          />
+        </section>
+      )}
+      <h3 className="mb-1 text-xs font-semibold">표시할 항목</h3>
       <p className="mb-3 text-xs leading-relaxed text-muted">
         만들기 화면에 표시할 값을 골라 주세요. 고르지 않은 값은 워크플로에 저장된 값으로 실행해요.
       </p>
@@ -822,13 +1176,7 @@ function FieldEditor({
                       type="checkbox"
                       className="h-4 w-4 shrink-0 accent-olive"
                       checked={checked}
-                      onChange={(e) =>
-                        onChange(
-                          e.target.checked
-                            ? [...fields, source.id]
-                            : fields.filter((id) => id !== source.id),
-                        )
-                      }
+                      onChange={(e) => onToggle(source.id, e.target.checked)}
                     />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate font-medium">{fieldLabel(source, role)}</span>

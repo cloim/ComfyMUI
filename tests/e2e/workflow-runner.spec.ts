@@ -29,7 +29,7 @@ test('저장된 워크플로의 입력을 채워 실행하고 다시 열어도 �
   await expect(page.getByRole('spinbutton', { name: '너비' })).toHaveValue('512');
   await expect(page.getByRole('spinbutton', { name: '높이' })).toHaveValue('768');
   // The workflow saves its seed on randomize, so a new seed is drawn until switched off.
-  const random = page.getByRole('checkbox', { name: 'Seed 매번 새로 만들기' });
+  const random = page.getByRole('switch', { name: 'Seed 매번 새로 만들기' });
   await expect(random).toBeChecked();
 
   await prompt.fill('a lighthouse at dusk');
@@ -45,6 +45,12 @@ test('저장된 워크플로의 입력을 채워 실행하고 다시 열어도 �
   expect(body.prompt['5'].inputs).toMatchObject({ seed: 7, steps: 8, cfg: 4 });
   expect(body.prompt['7'].inputs).toEqual({ images: ['6', 0], filename_prefix: 'workflow' });
   await expect(page.getByText('생성 완료', { exact: true })).toBeVisible({ timeout: 15000 });
+  // The size is read from the saved image (768x1024 in the mock) and kept with the job,
+  // since the profile settings do not describe a workflow.
+  await expect(page.getByText('768 × 1024', { exact: true })).toBeVisible();
+  await expect
+    .poll(async () => (await savedState(page, 'cm-jobs'))?.[0]?.size)
+    .toEqual({ width: 768, height: 1024 });
   // Profile-only actions would overwrite the profile settings with the workflow's.
   await expect(page.getByRole('button', { name: '변형 생성' })).toHaveCount(0);
   const { auditDom } = await loadUiAudit();
@@ -58,6 +64,9 @@ test('저장된 워크플로의 입력을 채워 실행하고 다시 열어도 �
 
   await page.reload();
   await expect(workflow(page)).toHaveValue('Mock/Text to Image.json');
+  // The preview starts empty after a reload; the result stays in the history.
+  await expect(page.getByText('아직 생성한 이미지가 없어요')).toBeVisible();
+  await expect(page.getByText('생성 완료', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('textbox', { name: 'Scene', exact: true })).toHaveValue(
     'a lighthouse at dusk',
   );
@@ -122,12 +131,61 @@ test('입력 항목을 골라 저장하고 추천 항목으로 되돌린다', as
   const editor = page.getByRole('dialog', { name: '입력 항목 편집' });
   await editor.getByRole('checkbox', { name: /KSampler · steps/ }).check();
   await editor.getByRole('checkbox', { name: /네거티브 프롬프트/ }).uncheck();
+  // Steps was added last; the keyboard drag moves it to the top, the arrow swaps the size.
+  const order = editor.getByRole('list', { name: '표시 순서' });
+  await expect(order.getByRole('listitem')).toHaveText([
+    /Scene/,
+    /너비/,
+    /높이/,
+    /Seed/,
+    /KSampler · steps/,
+  ]);
+  await order.getByRole('button', { name: 'KSampler · steps 순서 변경' }).focus();
+  // dnd-kit moves one slot per key once the previous move has been measured.
+  for (const key of ['Space', 'ArrowUp', 'ArrowUp', 'ArrowUp', 'ArrowUp', 'Space']) {
+    await page.keyboard.press(key);
+    await page.waitForTimeout(150);
+  }
+  await order.getByRole('button', { name: '너비 아래로' }).click();
+  await expect(order.getByRole('listitem')).toHaveText([
+    /KSampler · steps/,
+    /Scene/,
+    /높이/,
+    /너비/,
+    /Seed/,
+  ]);
   await editor.getByRole('button', { name: '완료' }).click();
   await expect(page.getByRole('textbox', { name: '네거티브 프롬프트' })).toHaveCount(0);
+  const top = async (control: ReturnType<Page['getByRole']>) => (await control.boundingBox())!.y;
+  const shown = [
+    page.getByRole('spinbutton', { name: 'KSampler · steps' }),
+    page.getByRole('textbox', { name: 'Scene 만들고 싶은 것' }),
+    page.getByRole('spinbutton', { name: '높이' }),
+    page.getByRole('spinbutton', { name: '너비' }),
+    page.getByRole('spinbutton', { name: 'Seed' }),
+  ];
+  const positions = [];
+  for (const control of shown) positions.push(await top(control));
+  expect(positions).toEqual([...positions].sort((a, b) => a - b));
   await page.getByRole('spinbutton', { name: 'KSampler · steps' }).fill('12');
+  // Saved as changes to the suggestion and an order, not as a fixed list.
+  const shownIds = ['5#steps', '2#text', '4#height', '4#width', '5#seed'];
   await expect
-    .poll(async () => (await savedState(page, 'cm-workflow-inputs'))?.['Mock/Text to Image.json'])
-    .toMatchObject({ fields: expect.arrayContaining(['5#steps']), values: { '5#steps': 12 } });
+    .poll(async () => {
+      const saved = (await savedState(page, 'cm-workflow-inputs'))?.['Mock/Text to Image.json'];
+      return {
+        added: saved?.added,
+        hidden: saved?.hidden,
+        values: saved?.values,
+        order: saved?.order?.filter((id: string) => shownIds.includes(id)),
+      };
+    })
+    .toEqual({
+      added: ['5#steps'],
+      hidden: ['3#text'],
+      values: { '5#steps': 12 },
+      order: shownIds,
+    });
   const submitted = page.waitForRequest(isPrompt);
   await run(page).click();
   expect((await submitted).postDataJSON().prompt['5'].inputs.steps).toBe(12);
@@ -137,6 +195,75 @@ test('입력 항목을 골라 저장하고 추천 항목으로 되돌린다', as
   await editor.getByRole('button', { name: '완료' }).click();
   await expect(page.getByRole('spinbutton', { name: 'KSampler · steps' })).toHaveCount(0);
   await expect(page.getByRole('textbox', { name: '네거티브 프롬프트' })).toBeVisible();
+});
+
+test('스위치로 켜는 LoRA 뒤에 LoRA를 더 붙이고 스위치에 딸린 입력을 묶어 보여 준다', async ({
+  page,
+}) => {
+  await workflow(page).selectOption({ label: 'LoRA switch' });
+  await page.getByRole('button', { name: '입력 항목 편집' }).click();
+  const editor = page.getByRole('dialog', { name: '입력 항목 편집' });
+  await editor.getByRole('checkbox', { name: /Enable LoRA · value/ }).check();
+  await editor.getByRole('button', { name: '완료' }).click();
+  const group = page.getByRole('group', { name: 'Enable LoRA · value' });
+  const enable = group.getByRole('switch', { name: 'Enable LoRA · value' });
+  await expect(enable).not.toBeChecked();
+  await expect(page.getByRole('button', { name: 'LoRA 추가' })).toHaveCount(0);
+
+  await enable.check();
+  // The workflow's own LoRA field, once picked, shows in the group with the added ones after it.
+  await page.getByRole('button', { name: '입력 항목 편집' }).click();
+  await editor.getByRole('checkbox', { name: /lora_name/ }).check();
+  await editor.getByRole('checkbox', { name: /strength_model/ }).check();
+  await editor.getByRole('button', { name: '완료' }).click();
+  // It shows as a card like the added ones: the file and its strength together.
+  await expect(group.getByRole('combobox', { name: 'LoRA', exact: true })).toHaveValue(
+    'Flux1.D/soft.safetensors',
+  );
+  await expect(group.getByRole('slider', { name: 'LoRA 강도' })).toHaveValue('0.8');
+  await group.getByRole('button', { name: 'LoRA 추가' }).click();
+  await group.getByRole('button', { name: 'LoRA 추가' }).click();
+  await expect(group.getByRole('combobox', { name: '추가 LoRA 1' })).toHaveValue(
+    'Flux1.D/film.safetensors',
+  );
+  await group
+    .getByRole('combobox', { name: '추가 LoRA 2' })
+    .selectOption('Krea2/style.safetensors');
+  await group.getByRole('button', { name: '추가 LoRA 1 제거' }).click();
+  await expect(group.getByRole('combobox', { name: '추가 LoRA 1' })).toHaveValue(
+    'Krea2/style.safetensors',
+  );
+  const { auditDom } = await loadUiAudit();
+  for (const width of [325, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    const audit = (await page.evaluate(auditDom)) as { findings: { severity: string }[] };
+    expect(audit.findings.filter(({ severity }) => severity === 'error')).toEqual([]);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  const submitted = page.waitForRequest(isPrompt);
+  await run(page).click();
+  const prompt = (await submitted).postDataJSON().prompt;
+  expect(prompt['8'].inputs.model).toEqual(['1', 0]);
+  expect(prompt['cm-lora-1'].inputs).toEqual({
+    model: ['8', 0],
+    lora_name: 'Krea2/style.safetensors',
+    strength_model: 1,
+  });
+  expect(prompt['5'].inputs.model).toEqual(['cm-lora-1', 0]);
+
+  // Turned off, the LoRAs rest and the run uses the model without them.
+  await enable.uncheck();
+  await expect(page.getByRole('combobox', { name: '추가 LoRA 1' })).toHaveCount(0);
+  const plain = page.waitForRequest(isPrompt);
+  await run(page).click();
+  const off = (await plain).postDataJSON().prompt;
+  expect(off['cm-lora-1']).toBeUndefined();
+  expect(off['5'].inputs.model).toEqual(['1', 0]);
+  await enable.check();
+  await expect(group.getByRole('combobox', { name: '추가 LoRA 1' })).toHaveValue(
+    'Krea2/style.safetensors',
+  );
 });
 
 test('서버에 없는 모델과 노드를 실행 전에 알려 준다', async ({ page }) => {

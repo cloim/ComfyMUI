@@ -1,5 +1,6 @@
 import { ApiError, request } from './api';
 import type { InputSpec, ObjectInfo, Workflow } from './domain';
+import { assetFamily, type FamilyAssignments } from './models';
 
 // Runs workflows saved in ComfyUI (user/default/workflows) without the ComfyUI editor.
 // The saved editor graph is converted to the API prompt here, the way the ComfyUI
@@ -27,7 +28,7 @@ export type CompiledWorkflow = {
   sources: WidgetSource[];
   media: 'image' | 'video';
 };
-export type FieldRole = 'prompt' | 'negative' | 'image' | 'size' | 'seed' | 'other';
+export type FieldRole = 'prompt' | 'negative' | 'trigger' | 'image' | 'size' | 'seed' | 'other';
 
 export async function listWorkflows(base: string, signal?: AbortSignal) {
   let rows: unknown;
@@ -556,6 +557,8 @@ export function fieldRole(source: WidgetSource, graph: Workflow): FieldRole {
   if (isText(source)) {
     const name = `${source.label || ''} ${source.customTitle || ''}`;
     if (/negative|네거티브|부정/i.test(name)) return 'negative';
+    // A LoRA trigger word is a few words joined to the prompt, typed as is.
+    if (/trigger|트리거/i.test(`${name} ${source.widget}`)) return 'trigger';
     const negative = Object.values(graph).some(
       (node) =>
         Array.isArray(node.inputs.negative) &&
@@ -575,7 +578,7 @@ export function fieldRole(source: WidgetSource, graph: Workflow): FieldRole {
 // Fields shown before the user picks their own: prompts, input photos, size and seed,
 // plus every widget the workflow author promoted to a subgraph input.
 export function suggestFields({ sources, graph }: CompiledWorkflow) {
-  const order: FieldRole[] = ['prompt', 'negative', 'image', 'size', 'seed', 'other'];
+  const order: FieldRole[] = ['prompt', 'trigger', 'negative', 'image', 'size', 'seed', 'other'];
   return sources
     .filter((s) => editable(s))
     .map((s, index) => ({ s, index, role: fieldRole(s, graph) }))
@@ -586,6 +589,28 @@ export function suggestFields({ sources, graph }: CompiledWorkflow) {
     )
     .sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role) || a.index - b.index)
     .map(({ s }) => s.id);
+}
+
+// The choices to offer. A model list keeps the models of the same family as the model the
+// workflow was saved with (Krea 2, Flux, ...), else those in its folder, else everything.
+// The current value always stays listed.
+export function fieldChoices(
+  source: WidgetSource,
+  value: unknown,
+  assignments: FamilyAssignments = {},
+) {
+  const all = specChoices(source.spec).filter((c): c is string => typeof c === 'string');
+  const saved = source.value;
+  if (!/^(ckpt|unet)_name(_\d+)?$/.test(source.widget) || typeof saved !== 'string') return all;
+  const family = assetFamily('model', saved, assignments);
+  const path = (name: string) => name.replaceAll('\\', '/');
+  const folder = path(saved).includes('/') ? path(saved).split('/')[0] + '/' : '';
+  const fits = (name: string) =>
+    family
+      ? assetFamily('model', name, assignments) === family
+      : Boolean(folder) && path(name).startsWith(folder);
+  const same = all.filter((c) => c === value || fits(c));
+  return same.some((c) => c !== value) ? same : all;
 }
 
 // A saved choice this server does not have, such as a model file from another machine.
@@ -619,6 +644,7 @@ const sizeNames: Record<string, string> = {
   megapixels: '메가픽셀',
 };
 export function fieldLabel(source: WidgetSource, role: FieldRole) {
+  if (role === 'trigger') return 'LoRA 트리거 단어';
   if (source.label) return source.label;
   const named = source.customTitle;
   if (role === 'prompt' || role === 'negative' || role === 'image')
@@ -677,4 +703,159 @@ export function promptContext(c: CompiledWorkflow, values: WorkflowValues) {
   const edit = nodes.some((n) => /TextEncode.*Edit/i.test(n.class_type));
   const mode = photo && video ? 'motion' : photo && edit ? 'edit' : 'write';
   return { model, loras, video, mode, photo: mode === 'write' ? undefined : photo } as const;
+}
+
+// LoRAs the user adds to a workflow. They are chained right after the workflow's own LoRA
+// with the same node type, so a switch that turns that LoRA off turns them off too.
+export type ExtraLora = { name: string; strength: number };
+const loraTypes = ['LoraLoaderModelOnly', 'LoraLoader'];
+
+// The LoRA node a field sets, if any.
+export function loraNodeOf(graph: Workflow, source: WidgetSource) {
+  return source.targets.find((t) => loraTypes.includes(graph[t]?.class_type));
+}
+
+// The node extra LoRAs follow: the end of the workflow's first LoRA chain, if it runs.
+export function loraAnchor(graph: Workflow) {
+  const isLora = (id: string) =>
+    loraTypes.includes(graph[id]?.class_type) && typeof graph[id].inputs.lora_name === 'string';
+  const ids = Object.keys(graph).filter(isLora);
+  return ids.find(
+    (id) =>
+      !ids.some((other) => {
+        const model = graph[other].inputs.model;
+        return Array.isArray(model) && String(model[0]) === id;
+      }),
+  );
+}
+
+export function addLoras(graph: Workflow, loras: ExtraLora[]): Workflow {
+  const anchor = loraAnchor(graph);
+  if (!anchor || !loras.length) return graph;
+  const type = graph[anchor].class_type;
+  const last = `cm-lora-${loras.length}`;
+  // Whatever used the workflow's LoRA now uses the last added one.
+  const result: Workflow = Object.fromEntries(
+    Object.entries(graph).map(([id, node]) => [
+      id,
+      {
+        ...node,
+        inputs: Object.fromEntries(
+          Object.entries(node.inputs).map(([key, value]) => [
+            key,
+            Array.isArray(value) && String(value[0]) === anchor ? [last, value[1]] : value,
+          ]),
+        ),
+      },
+    ]),
+  );
+  loras.forEach((lora, index) => {
+    const before = index ? `cm-lora-${index}` : anchor;
+    result[`cm-lora-${index + 1}`] = {
+      class_type: type,
+      inputs: {
+        model: [before, 0],
+        ...(type === 'LoraLoader' && { clip: [before, 1] }),
+        lora_name: lora.name,
+        strength_model: lora.strength,
+        ...(type === 'LoraLoader' && { strength_clip: lora.strength }),
+      },
+      _meta: { title: `LoRA ${index + 2}` },
+    };
+  });
+  return result;
+}
+
+// What each shown on/off field brings with it: the fields that show only while it is on and
+// whether the LoRA that extra LoRAs follow runs only then. Found by compiling once more with
+// the value flipped, since switches decide which nodes run.
+export type SwitchGroup = { fields: string[]; lora: boolean };
+export function switchGroups(
+  document: unknown,
+  info: ObjectInfo,
+  values: WorkflowValues,
+  c: CompiledWorkflow,
+  prefs: FieldPrefs,
+) {
+  const groups = new Map<string, SwitchGroup>();
+  const shown = arrangeFields(c, prefs);
+  for (const s of c.sources) {
+    const value = Object.hasOwn(values, s.id) ? values[s.id] : s.value;
+    if (typeof value !== 'boolean' || !shown.includes(s.id)) continue;
+    let flipped: CompiledWorkflow;
+    try {
+      flipped = compileWorkflow(document, info, { ...values, [s.id]: !value });
+    } catch {
+      continue;
+    }
+    const [on, off] = value ? [c, flipped] : [flipped, c];
+    const offIds = new Set(off.sources.map((x) => x.id));
+    const fields = arrangeFields(on, prefs).filter((id) => id !== s.id && !offIds.has(id));
+    const lora = Boolean(loraAnchor(on.graph)) && !loraAnchor(off.graph);
+    if (fields.length || lora) groups.set(s.id, { fields, lora });
+  }
+  return groups;
+}
+
+// Which fields show and in what order. The choice is stored as changes to the suggestion
+// (`added`, `hidden`) and an `order` of every field seen, so a field that appears later,
+// such as a LoRA turned on by a switch, still shows in its usual place. `fields` is the
+// earlier fixed list, read as an order and added fields.
+export type FieldPrefs = {
+  fields?: string[];
+  order?: string[];
+  added?: string[];
+  hidden?: string[];
+};
+
+const naturalOrder = (c: CompiledWorkflow) => [
+  ...new Set([...suggestFields(c), ...c.sources.filter(editable).map((s) => s.id)]),
+];
+
+// Ids missing from `order` go right after the id before them in `natural`.
+function placeMissing(order: string[], natural: string[]) {
+  const result = [...new Set(order)];
+  natural.forEach((id, index) => {
+    if (result.includes(id)) return;
+    let at = 0;
+    for (let j = index - 1; j >= 0; j--) {
+      const found = result.indexOf(natural[j]);
+      if (found >= 0) {
+        at = found + 1;
+        break;
+      }
+    }
+    result.splice(at, 0, id);
+  });
+  return result;
+}
+
+export function fieldPrefs(c: CompiledWorkflow, prefs: FieldPrefs) {
+  if (prefs.order || !prefs.fields)
+    return { order: prefs.order, added: prefs.added ?? [], hidden: prefs.hidden ?? [] };
+  // A fixed list cannot tell a field the user turned off from one that did not exist yet
+  // (a LoRA that was off), so nothing suggested is hidden.
+  const suggested = suggestFields(c);
+  return {
+    order: prefs.fields,
+    added: prefs.fields.filter((id) => !suggested.includes(id)),
+    hidden: [] as string[],
+  };
+}
+
+export function arrangeFields(c: CompiledWorkflow, prefs: FieldPrefs) {
+  const { order, added, hidden } = fieldPrefs(c, prefs);
+  const live = new Set(c.sources.filter(editable).map((s) => s.id));
+  const shown = new Set(
+    [...suggestFields(c), ...added].filter((id) => live.has(id) && !hidden.includes(id)),
+  );
+  return placeMissing(order ?? [], naturalOrder(c)).filter((id) => shown.has(id));
+}
+
+// The new `order` after the shown fields were rearranged; fields not shown keep their place.
+export function reorderFields(c: CompiledWorkflow, prefs: FieldPrefs, shown: string[]) {
+  const full = placeMissing(fieldPrefs(c, prefs).order ?? [], naturalOrder(c));
+  const moved = new Set(shown);
+  let next = 0;
+  return full.map((id) => (moved.has(id) ? shown[next++] : id));
 }

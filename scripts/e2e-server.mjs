@@ -495,6 +495,45 @@ const workflowFiles = {
     links: [[1, 1, 0, 7, 0, 'IMAGE']],
   },
 };
+// The same graph with a LoRA that a boolean switch turns on, as in the Krea 2 templates.
+schema.PrimitiveBoolean = { input: { required: { value: ['BOOLEAN'] } }, output: ['BOOLEAN'] };
+schema.ComfySwitchNode = {
+  input: {
+    required: { switch: ['BOOLEAN'] },
+    optional: { on_false: ['*', { lazy: true }], on_true: ['*', { lazy: true }] },
+  },
+  output: ['*'],
+};
+workflowFiles['Mock/LoRA switch.json'] = (() => {
+  const graph = structuredClone(workflowFiles['Mock/Text to Image.json']);
+  graph.nodes.push(
+    {
+      id: 8,
+      type: 'LoraLoaderModelOnly',
+      inputs: [{ name: 'model', link: 10 }],
+      widgets_values: ['Flux1.D/soft.safetensors', 0.8],
+    },
+    { id: 9, type: 'PrimitiveBoolean', title: 'Enable LoRA', widgets_values: [false] },
+    {
+      id: 10,
+      type: 'ComfySwitchNode',
+      inputs: [
+        { name: 'on_false', link: 11 },
+        { name: 'on_true', link: 12 },
+        { name: 'switch', link: 13, widget: { name: 'switch' } },
+      ],
+      widgets_values: [false],
+    },
+  );
+  graph.links = graph.links.map((link) => (link[0] === 3 ? [3, 10, 0, 5, 0, 'MODEL'] : link));
+  graph.links.push(
+    [10, 1, 0, 8, 0, 'MODEL'],
+    [11, 1, 0, 10, 0, 'MODEL'],
+    [12, 8, 0, 10, 1, 'MODEL'],
+    [13, 9, 0, 10, 2, 'BOOLEAN'],
+  );
+  return graph;
+})();
 const mock = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const send = (body, status = 200) => {
