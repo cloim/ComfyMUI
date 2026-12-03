@@ -55,12 +55,9 @@ import { generationProfile, replaceAutomaticProfiles } from './generation-profil
 import type { AutomaticProfileStatus } from './automatic-profile';
 import {
   assistEncoder,
-  assistInstruction,
-  buildAssistWorkflow,
-  keepsExplicitExclusions,
   limitPhotoSize,
   NO_TEXT_ENCODER,
-  runAssist,
+  writePrompt,
   type AssistMode,
 } from './assist';
 import { fetchLoraList, extractLoraTriggerWords } from './lora-manager';
@@ -878,30 +875,23 @@ function useStudioState() {
             ),
           ),
         ];
-        const instruction = assistInstruction({
-          mode,
-          idea,
-          family: entry.family,
-          model: entry.name,
-          loras: activeLoras,
-          canvas: { width: start.width, height: start.height, seconds: video?.seconds },
-          referenceVideo: entry.family === 'minimax_h3' && /ref2v/i.test(entry.name),
-          triggers,
-          audio: video?.audio && (!automatic || automatic.assets.audioVae.length > 0),
-        });
-        const write = (prompt: string) =>
-          runAssist(base, buildAssistWorkflow(encoder, prompt, mode, image), { signal });
-        text = await write(instruction);
-        if (!keepsExplicitExclusions(idea, text)) {
-          text = await write(
-            instruction +
-              '\nThe prior draft omitted a prohibition. Read the request again and spell out every excluded item in a separate sentence.',
-          );
-          if (!keepsExplicitExclusions(idea, text))
-            throw new Error(
-              'AI가 제외 조건을 반영하지 못했어요. 다시 시도하거나 변환문을 직접 작성해 주세요.',
-            );
-        }
+        text = await writePrompt(
+          base,
+          encoder,
+          {
+            mode,
+            idea,
+            family: entry.family,
+            model: entry.name,
+            loras: activeLoras,
+            canvas: { width: start.width, height: start.height, seconds: video?.seconds },
+            referenceVideo: entry.family === 'minimax_h3' && /ref2v/i.test(entry.name),
+            triggers,
+            audio: video?.audio && (!automatic || automatic.assets.audioVae.length > 0),
+          },
+          image,
+          signal,
+        );
         signal.throwIfAborted();
       }
       if (preview) {

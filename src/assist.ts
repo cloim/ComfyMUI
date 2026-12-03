@@ -52,6 +52,8 @@ export type AssistRequest = {
   mode: AssistMode;
   idea: string;
   family: string;
+  // Set for a ComfyUI workflow, whose media is known but not its model family.
+  video?: boolean;
   referenceVideo?: boolean;
   // LoRA trigger words of the selected character or style LoRAs.
   triggers?: string[];
@@ -94,7 +96,7 @@ export function assistInstruction(r: AssistRequest): string {
     return `Look at the photo: it is ${r.referenceVideo ? 'the visual reference <Picture 1> for a video' : 'the first frame of a video'}. ${VIDEO_STYLE} Use the photo to anchor the opening appearance and setting. Keep appearance and framing where the request calls for it.${sound} Requested motion: ${idea || 'natural, subtle motion that suits the scene'}.${rules}`;
   if (r.mode === 'remake')
     return `Look at the photo. ${IMAGE_STYLE} Recreate the photo's composition, pose, setting, lighting, framing and mood${character ? '; if the request changes the character, do not describe their face, hair or eye colour from the photo' : ''}.${character}${idea ? ` Apply this change: ${idea}.` : ''}${rules}`;
-  if (isVideoFamily(r.family))
+  if (r.video ?? isVideoFamily(r.family))
     return `${VIDEO_STYLE} Describe the subject's appearance and the setting once, briefly.${sound} Request: ${idea}.${rules}`;
   return `${IMAGE_STYLE} Keep every detail of the request and fill in what it leaves open. Request: ${idea}.${rules}`;
 }
@@ -250,6 +252,32 @@ export async function runAssist(
       }
     }
   }
+}
+
+// Writes the prompt for a request. A draft that drops a prohibition of the request is
+// written again once with a reminder, then refused.
+export async function writePrompt(
+  base: string,
+  encoder: AssistEncoder,
+  request: AssistRequest,
+  image?: ImageRef,
+  signal?: AbortSignal,
+) {
+  const instruction = assistInstruction(request);
+  const write = (prompt: string) =>
+    runAssist(base, buildAssistWorkflow(encoder, prompt, request.mode, image), { signal });
+  let text = await write(instruction);
+  if (!keepsExplicitExclusions(request.idea, text)) {
+    text = await write(
+      instruction +
+        '\nThe prior draft omitted a prohibition. Read the request again and spell out every excluded item in a separate sentence.',
+    );
+    if (!keepsExplicitExclusions(request.idea, text))
+      throw new Error(
+        'AI가 제외 조건을 반영하지 못했어요. 다시 시도하거나 변환문을 직접 작성해 주세요.',
+      );
+  }
+  return text;
 }
 
 // A photo larger than one megapixel is made at one megapixel with its aspect ratio; a
