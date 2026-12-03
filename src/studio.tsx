@@ -49,6 +49,7 @@ import {
   type HistoryItem,
 } from './api';
 import { startConnection } from './connection';
+import { workflowMedia } from './workflow-runner';
 import { videoOptions } from './ltx';
 import { fitH3ErosTurboSize, isH3ErosTurbo } from './h3';
 import { generationProfile, replaceAutomaticProfiles } from './generation-profiles';
@@ -670,9 +671,13 @@ function useStudioState() {
         return false;
       }
     }
-    const video = !snapshot.workflow && !snapshot.upscale && isVideoFamily(snapshot.architecture);
+    const profileVideo =
+      !snapshot.workflow && !snapshot.upscale && isVideoFamily(snapshot.architecture);
+    // A ComfyUI workflow that saves a video is tracked as a video job.
+    const video =
+      profileVideo || Boolean(snapshot.workflow && workflowMedia(snapshot.workflow) === 'video');
     if (
-      !video &&
+      !profileVideo &&
       snapshot.editSource &&
       snapshot.editSourceBase &&
       snapshot.editSourceBase !== connection.base &&
@@ -682,7 +687,7 @@ function useStudioState() {
       return false;
     }
     if (
-      video &&
+      profileVideo &&
       [snapshot.firstFrame, snapshot.identityImage].some(
         (ref) => ref && ref.base !== connection.base,
       )
@@ -696,7 +701,7 @@ function useStudioState() {
     try {
       workflow = buildWorkflow(snapshot);
       if (scenario) workflow['7'].inputs.filename_prefix = `scenario/ComfyMUI_${tempId}`;
-      if (video) workflow['18'].inputs.filename_prefix = `video/ComfyMUI_${tempId}`;
+      if (profileVideo) workflow['18'].inputs.filename_prefix = `video/ComfyMUI_${tempId}`;
       validateAgainstServer(workflow, info!);
     } catch (e) {
       notify((e as Error).message);

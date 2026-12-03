@@ -387,6 +387,114 @@ for (const [name, output] of Object.entries({
   KSamplerSelect: ['SAMPLER'],
 }))
   if (schema[name]) schema[name].output = output;
+// Editor-format workflows: node 2 holds the prompt and node 7 saves, as the /prompt mock expects.
+const port = (name, link = null) => ({ name, link, widget: { name } });
+const workflowFiles = {
+  'Mock/Text to Image.json': {
+    nodes: [
+      { id: 1, type: 'CheckpointLoaderSimple', widgets_values: ['Flux1.D/test-model.safetensors'] },
+      {
+        id: 2,
+        type: 'CLIPTextEncode',
+        title: 'Scene',
+        inputs: [{ name: 'clip', link: 1 }, port('text')],
+        widgets_values: ['a lighthouse'],
+      },
+      {
+        id: 3,
+        type: 'CLIPTextEncode',
+        inputs: [{ name: 'clip', link: 2 }, port('text')],
+        widgets_values: ['blurry'],
+      },
+      { id: 4, type: 'EmptyLatentImage', widgets_values: [512, 768, 1] },
+      {
+        id: 5,
+        type: 'KSampler',
+        inputs: [
+          { name: 'model', link: 3 },
+          { name: 'positive', link: 4 },
+          { name: 'negative', link: 5 },
+          { name: 'latent_image', link: 6 },
+          port('seed'),
+          port('steps'),
+          port('cfg'),
+          port('sampler_name'),
+          port('scheduler'),
+          port('denoise'),
+        ],
+        widgets_values: [123, 'randomize', 8, 4, 'euler', 'normal', 1],
+      },
+      {
+        id: 6,
+        type: 'VAEDecode',
+        inputs: [
+          { name: 'samples', link: 7 },
+          { name: 'vae', link: 8 },
+        ],
+      },
+      {
+        id: 7,
+        type: 'SaveImage',
+        inputs: [{ name: 'images', link: 9 }],
+        widgets_values: ['workflow'],
+      },
+    ],
+    links: [
+      [1, 1, 1, 2, 0, 'CLIP'],
+      [2, 1, 1, 3, 0, 'CLIP'],
+      [3, 1, 0, 5, 0, 'MODEL'],
+      [4, 2, 0, 5, 1, 'CONDITIONING'],
+      [5, 3, 0, 5, 2, 'CONDITIONING'],
+      [6, 4, 0, 5, 3, 'LATENT'],
+      [7, 5, 0, 6, 0, 'LATENT'],
+      [8, 1, 2, 6, 1, 'VAE'],
+      [9, 6, 0, 7, 0, 'IMAGE'],
+    ],
+  },
+  'Other machine.json': {
+    nodes: [
+      { id: 1, type: 'CheckpointLoaderSimple', widgets_values: ['Elsewhere/model.safetensors'] },
+      { id: 2, type: 'CLIPTextEncode', inputs: [{ name: 'clip', link: 1 }], widgets_values: ['x'] },
+      { id: 4, type: 'EmptyLatentImage', widgets_values: [512, 512, 1] },
+      {
+        id: 5,
+        type: 'KSampler',
+        inputs: [
+          { name: 'model', link: 3 },
+          { name: 'positive', link: 4 },
+          { name: 'negative', link: 4 },
+          { name: 'latent_image', link: 6 },
+        ],
+        widgets_values: [1, 'fixed', 4, 1, 'euler', 'normal', 1],
+      },
+      {
+        id: 6,
+        type: 'VAEDecode',
+        inputs: [
+          { name: 'samples', link: 7 },
+          { name: 'vae', link: 8 },
+        ],
+      },
+      { id: 7, type: 'SaveImage', inputs: [{ name: 'images', link: 9 }], widgets_values: ['x'] },
+    ],
+    links: [
+      [1, 1, 1, 2, 0, 'CLIP'],
+      [3, 1, 0, 5, 0, 'MODEL'],
+      [4, 2, 0, 5, 1, 'CONDITIONING'],
+      [6, 4, 0, 5, 3, 'LATENT'],
+      [7, 5, 0, 6, 0, 'LATENT'],
+      [8, 1, 2, 6, 1, 'VAE'],
+      [9, 6, 0, 7, 0, 'IMAGE'],
+    ],
+  },
+  'Custom node.json': {
+    nodes: [
+      { id: 1, type: 'FancyUpscaler', title: 'Fancy' },
+      { id: 7, type: 'SaveImage', inputs: [{ name: 'images', link: 1 }], widgets_values: ['x'] },
+    ],
+    links: [[1, 1, 0, 7, 0, 'IMAGE']],
+  },
+};
 const mock = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const send = (body, status = 200) => {
@@ -669,6 +777,19 @@ const mock = createServer(async (req, res) => {
       bytes_per_second: 0,
     });
   }
+  // Workflows saved in ComfyUI (user/default/workflows) for the workflow tab.
+  if (
+    req.method === 'GET' &&
+    url.pathname === '/userdata' &&
+    url.searchParams.get('dir') === 'workflows'
+  )
+    return send(Object.keys(workflowFiles).map((path) => ({ path, size: 1, modified: 1 })));
+  if (req.method === 'GET' && url.pathname.startsWith('/userdata/workflows')) {
+    const path = decodeURIComponent(url.pathname.slice('/userdata/'.length)).slice(
+      'workflows/'.length,
+    );
+    return workflowFiles[path] ? send(workflowFiles[path]) : send({ error: 'File not found' }, 404);
+  }
   // The old JSON sync file in ComfyUI's user folder; the app server imports it once.
   if (req.method === 'GET' && url.pathname === '/userdata/comfymui-state.json') {
     return globalThis.__legacyState
@@ -693,7 +814,10 @@ const mock = createServer(async (req, res) => {
       globalThis.__legacyState = data && typeof data.entries === 'object' ? data : null;
       return send('comfymui-state.json');
     }
-    if (url.pathname === '/prompt' && data.prompt?.['3']?.class_type === 'ComfyMUIGPUTextGenerate') {
+    if (
+      url.pathname === '/prompt' &&
+      data.prompt?.['3']?.class_type === 'ComfyMUIGPUTextGenerate'
+    ) {
       const id = data.prompt_id || crypto.randomUUID();
       jobs.set(id, { start: Date.now(), prompt: data.prompt, text: '', assist: true });
       return send({ prompt_id: id, number: 0, node_errors: {} });

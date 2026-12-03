@@ -404,7 +404,7 @@ export function Result({
                 해상도 낮춰 재시도
               </button>
             )}
-          {job.status === 'error' && recovery === 'model' && (
+          {job.status === 'error' && recovery === 'model' && !job.settings.workflow && (
             <Link
               className="btn-secondary"
               to="/create"
@@ -452,27 +452,32 @@ export function Result({
             <>
               <div className="flex flex-wrap gap-1.5">
                 {!job.video && job.images[0] && imageActions(job)}
-                <Link
-                  to="/create"
-                  onClick={() => reuseCreateSettings(job)}
-                  className="btn-secondary flex-1 min-w-[112px]"
-                >
-                  <RotateCcw size={14} />
-                  설정 재사용
-                </Link>
-                <button
-                  className="btn-secondary flex-1 min-w-[112px]"
-                  onClick={() => pinSeed(job.settings.seed)}
-                >
-                  <Pin size={14} />이 Seed 고정
-                </button>
-                <button
-                  className="btn-secondary flex-1 min-w-[112px]"
-                  onClick={() => generateVariation(job)}
-                >
-                  <Sparkles size={14} />
-                  변형 생성
-                </button>
+                {/* A workflow job keeps its settings in the workflow, not in the profile. */}
+                {!job.settings.workflow && (
+                  <>
+                    <Link
+                      to="/create"
+                      onClick={() => reuseCreateSettings(job)}
+                      className="btn-secondary flex-1 min-w-[112px]"
+                    >
+                      <RotateCcw size={14} />
+                      설정 재사용
+                    </Link>
+                    <button
+                      className="btn-secondary flex-1 min-w-[112px]"
+                      onClick={() => pinSeed(job.settings.seed)}
+                    >
+                      <Pin size={14} />이 Seed 고정
+                    </button>
+                    <button
+                      className="btn-secondary flex-1 min-w-[112px]"
+                      onClick={() => generateVariation(job)}
+                    >
+                      <Sparkles size={14} />
+                      변형 생성
+                    </button>
+                  </>
+                )}
                 {!job.video && (
                   <>
                     <button
@@ -544,7 +549,11 @@ export function Result({
                   <div>
                     <dt className="font-semibold">실제 프롬프트</dt>
                     <dd className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-                      {job.settings.workflow ? '가져온 API 워크플로' : job.settings.positive}
+                      {job.settings.workflow
+                        ? job.settings.positive ||
+                          job.settings.workflowName ||
+                          '가져온 API 워크플로'
+                        : job.settings.positive}
                     </dd>
                   </div>
                   {!!job.settings.loras.length && (

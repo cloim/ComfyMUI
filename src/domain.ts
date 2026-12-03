@@ -48,6 +48,8 @@ export type Generation = {
   scheduler: string;
   denoise: number;
   workflow: Workflow | null;
+  // Path of the ComfyUI workflow (under user workflows) a workflow job was made from.
+  workflowName?: string;
   // Legacy sampler repair runs before the first model-specific profile is applied.
   modelDefaultsVersion?: 1;
   upscale?: UpscaleSpec | null;

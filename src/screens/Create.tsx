@@ -43,6 +43,7 @@ import { imageUrl } from '../api';
 import { videoOptions } from '../ltx';
 import { fitH3ErosTurboSize, isH3ErosTurbo } from '../h3';
 import { generationProfile } from '../generation-profiles';
+import { WorkflowRunner } from '../components/WorkflowRunner';
 
 const POSITIVE_HEIGHT_KEY = 'cm-prompt-height';
 const NEGATIVE_HEIGHT_KEY = 'cm-negative-prompt-height';
@@ -87,20 +88,77 @@ export default function Create() {
   const {
     settings: s,
     setSettings,
-    referenceAttached,
     selectTask,
   } = useStudioSelector((state) => ({
     settings: state.settings,
     setSettings: state.setSettings,
-    referenceAttached: state.referenceAttached,
     selectTask: state.selectCreateTask,
+  }));
+  // Profiles build the graph from the chosen model; workflow mode runs a saved ComfyUI one.
+  const [mode, setMode] = useDatabaseState<'profile' | 'workflow'>('cm-create-mode', 'profile', {
+    migrate: (value) => (value === 'workflow' ? 'workflow' : 'profile'),
+  });
+  const workflowMode = mode === 'workflow';
+  const patch = (v: Partial<Generation>) => setSettings((s) => ({ ...s, ...v }));
+  // The batch size control was removed; multiple images come from the 연속 queue instead.
+  useEffect(() => {
+    if (s.batch !== 1 || s.workflow) patch({ batch: 1, workflow: null });
+  }, [s.batch, s.workflow]);
+  const task = createTask(s);
+  return (
+    <div className="mx-auto flex w-full max-w-[1240px] flex-col gap-4 px-4 py-4 sm:px-5 lg:flex-row lg:gap-5 lg:px-6 lg:py-5">
+      <div className="flex min-w-0 flex-1 flex-col gap-3.5">
+        <div
+          role="group"
+          aria-label="생성 작업"
+          className="grid grid-cols-4 gap-1 rounded-xl border border-line bg-paper p-1"
+        >
+          {[...createTasks, { id: 'workflow' as const, label: '워크플로' }].map(({ id, label }) => (
+            <label key={id} className="min-w-0 cursor-pointer">
+              <input
+                type="radio"
+                name="create-task"
+                className="peer sr-only"
+                checked={id === 'workflow' ? workflowMode : !workflowMode && task === id}
+                onClick={() => {
+                  if (id !== 'workflow' && !workflowMode && task === id) selectTask(id);
+                }}
+                onChange={() => {
+                  if (id === 'workflow') return setMode('workflow');
+                  setMode('profile');
+                  if (task !== id) selectTask(id);
+                }}
+              />
+              <span className="grid min-h-10 place-items-center rounded-lg px-1 text-center text-xs font-semibold peer-checked:bg-olive peer-checked:text-white peer-focus-visible:outline-2 peer-focus-visible:outline-offset-1 peer-focus-visible:outline-olive">
+                {label}
+              </span>
+            </label>
+          ))}
+        </div>
+        {workflowMode ? <WorkflowRunner /> : <ProfileCreate />}
+      </div>
+      <aside className="min-w-0 lg:sticky lg:top-0 lg:w-[37%] lg:self-start">
+        <PreviewPanel workflow={workflowMode} />
+      </aside>
+    </div>
+  );
+}
+// Model, prompt and settings of the profile-based tasks.
+function ProfileCreate() {
+  const {
+    settings: s,
+    setSettings,
+    referenceAttached,
+  } = useStudioSelector((state) => ({
+    settings: state.settings,
+    setSettings: state.setSettings,
+    referenceAttached: state.referenceAttached,
   }));
   const promptTextareaRef = useRef<HTMLTextAreaElement>(null);
   const negativeTextareaRef = useRef<HTMLTextAreaElement>(null);
   function editPositive(next: string) {
     patch({ positive: next });
   }
-
   const [negative, setNegative] = useState(false);
   const positiveStyle = usePersistedTextareaHeight(promptTextareaRef, POSITIVE_HEIGHT_KEY, 96, 800);
   const negativeStyle = usePersistedTextareaHeight(
@@ -111,12 +169,7 @@ export default function Create() {
     negative,
   );
   const patch = (v: Partial<Generation>) => setSettings((s) => ({ ...s, ...v }));
-  // The batch size control was removed; multiple images come from the 연속 queue instead.
-  useEffect(() => {
-    if (s.batch !== 1 || s.workflow) patch({ batch: 1, workflow: null });
-  }, [s.batch, s.workflow]);
   const video = isVideoFamily(s.architecture);
-  const task = createTask(s);
   const profile = generationProfile(s.architecture);
   const referenceStrengthSupported = !profile.automatic
     ? !video || Boolean(profile.videoControls?.frameStrength)
@@ -140,188 +193,158 @@ export default function Create() {
   const currentRatio = ratios.find((r) => r.w === s.width && r.h === s.height);
   const ratioValue = currentRatio ? `${currentRatio.w}x${currentRatio.h}` : 'custom';
   return (
-    <div className="mx-auto flex w-full max-w-[1240px] flex-col gap-4 px-4 py-4 sm:px-5 lg:flex-row lg:gap-5 lg:px-6 lg:py-5">
-      <div className="flex min-w-0 flex-1 flex-col gap-3.5">
-        <div
-          role="group"
-          aria-label="생성 작업"
-          className="grid grid-cols-3 gap-1 rounded-xl border border-line bg-paper p-1"
-        >
-          {createTasks.map(({ id, label }) => (
-            <label key={id} className="min-w-0 cursor-pointer">
-              <input
-                type="radio"
-                name="create-task"
-                className="peer sr-only"
-                checked={task === id}
-                onClick={() => {
-                  if (task === id) selectTask(id);
-                }}
-                onChange={() => {
-                  if (task !== id) selectTask(id);
-                }}
-              />
-              <span className="grid min-h-10 place-items-center rounded-lg px-1 text-center text-xs font-semibold peer-checked:bg-olive peer-checked:text-white peer-focus-visible:outline-2 peer-focus-visible:outline-offset-1 peer-focus-visible:outline-olive">
-                {label}
-              </span>
-            </label>
-          ))}
+    <>
+      <ModelPanel />
+      <StartPanel>
+        <div className={`grid items-end gap-2.5 ${video ? 'grid-cols-2' : 'grid-cols-1'}`}>
+          <Field label="비율">
+            <SelectControl
+              aria-label="비율"
+              value={ratioValue}
+              onChange={(e) => {
+                const found = ratios.find((r) => `${r.w}x${r.h}` === e.target.value);
+                if (found) patch({ width: found.w, height: found.h });
+              }}
+            >
+              {ratios.map((r) => (
+                <option key={`${r.w}x${r.h}`} value={`${r.w}x${r.h}`}>
+                  {r.name} ({r.ratio})
+                </option>
+              ))}
+              {!currentRatio && (
+                <option value="custom" disabled>
+                  직접 설정
+                </option>
+              )}
+            </SelectControl>
+          </Field>
+          {video && profile.videoControls && (
+            <Numeric
+              label="길이 (초)"
+              value={videoOptions(s).seconds}
+              onChange={(seconds) => patch({ seconds })}
+              min={profile.videoControls.min}
+              max={profile.videoControls.max}
+              step={0.5}
+            />
+          )}
         </div>
-        <ModelPanel />
-        <StartPanel>
-          <div className={`grid items-end gap-2.5 ${video ? 'grid-cols-2' : 'grid-cols-1'}`}>
-            <Field label="비율">
-              <SelectControl
-                aria-label="비율"
-                value={ratioValue}
-                onChange={(e) => {
-                  const found = ratios.find((r) => `${r.w}x${r.h}` === e.target.value);
-                  if (found) patch({ width: found.w, height: found.h });
-                }}
+        {!profile.automatic && <CreateLoras />}
+      </StartPanel>
+      <fieldset className="flex min-w-0 flex-col gap-3.5 disabled:opacity-45">
+        <Section
+          title="프롬프트"
+          icon={WandSparkles}
+          collapsible
+          action={<span className="font-mono text-2xs text-muted">{s.positive.length}자</span>}
+        >
+          <label htmlFor="positive" className="sr-only">
+            그리고 싶은 장면
+          </label>
+          <DraftTextarea
+            ref={promptTextareaRef}
+            id="positive"
+            className="field min-h-24 resize-y leading-relaxed"
+            style={positiveStyle}
+            value={s.positive}
+            onValueChange={editPositive}
+            placeholder={
+              video ? '장면과 카메라의 움직임을 묘사해 주세요' : '어떤 장면을 만들고 싶으세요?'
+            }
+          />
+          <RecentPromptHelper
+            value={s.positive}
+            onChange={editPositive}
+            textareaRef={promptTextareaRef}
+          />
+          {profile.negative && (
+            <>
+              <button
+                onClick={() => setNegative(!negative)}
+                aria-expanded={negative}
+                className="mt-3 flex min-h-8 w-full items-center justify-between gap-2 text-xs font-semibold text-muted"
               >
-                {ratios.map((r) => (
-                  <option key={`${r.w}x${r.h}`} value={`${r.w}x${r.h}`}>
-                    {r.name} ({r.ratio})
-                  </option>
-                ))}
-                {!currentRatio && (
-                  <option value="custom" disabled>
-                    직접 설정
-                  </option>
-                )}
-              </SelectControl>
-            </Field>
-            {video && profile.videoControls && (
+                네거티브 프롬프트
+                <ChevronDown size={15} className={negative ? 'rotate-180' : ''} />
+              </button>
+              {negative && (
+                <>
+                  <label htmlFor="negative" className="sr-only">
+                    네거티브 프롬프트
+                  </label>
+                  <DraftTextarea
+                    ref={negativeTextareaRef}
+                    id="negative"
+                    className="field mt-1.5 min-h-16 resize-y text-xs leading-relaxed"
+                    style={negativeStyle}
+                    value={s.negative}
+                    onValueChange={(v) => patch({ negative: v })}
+                    placeholder={video ? '영상에서 제외할 요소' : '이미지에서 제외할 요소'}
+                  />
+                  {video && s.cfg <= 1 && (
+                    <p className="mt-1.5 text-2xs text-muted">
+                      영상은 상세 설정의 CFG가 1보다 클 때 네거티브 프롬프트를 적용해요
+                    </p>
+                  )}
+                </>
+              )}
+            </>
+          )}
+        </Section>
+        <Section title="상세 설정" icon={video ? Film : SlidersHorizontal}>
+          <div>
+            <div
+              data-ui-audit-row
+              className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end gap-1.5"
+            >
               <Numeric
-                label="길이 (초)"
-                value={videoOptions(s).seconds}
-                onChange={(seconds) => patch({ seconds })}
-                min={profile.videoControls.min}
-                max={profile.videoControls.max}
-                step={0.5}
+                label="너비"
+                value={s.width}
+                onChange={(width) => patch({ width })}
+                {...sizeRange}
+                step={profile.multiple}
               />
-            )}
+              <IconButton
+                icon={ArrowLeftRight}
+                label="가로와 세로 바꾸기"
+                className="h-9 w-9"
+                onClick={() => patch({ width: s.height, height: s.width })}
+              />
+              <Numeric
+                label="높이"
+                value={s.height}
+                onChange={(height) => patch({ height })}
+                {...sizeRange}
+                step={profile.multiple}
+              />
+            </div>
           </div>
-          {!profile.automatic && <CreateLoras />}
-        </StartPanel>
-        <fieldset className="flex min-w-0 flex-col gap-3.5 disabled:opacity-45">
-          <Section
-            title="프롬프트"
-            icon={WandSparkles}
-            collapsible
-            action={<span className="font-mono text-2xs text-muted">{s.positive.length}자</span>}
-          >
-            <label htmlFor="positive" className="sr-only">
-              그리고 싶은 장면
-            </label>
-            <DraftTextarea
-              ref={promptTextareaRef}
-              id="positive"
-              className="field min-h-24 resize-y leading-relaxed"
-              style={positiveStyle}
-              value={s.positive}
-              onValueChange={editPositive}
-              placeholder={
-                video ? '장면과 카메라의 움직임을 묘사해 주세요' : '어떤 장면을 만들고 싶으세요?'
-              }
-            />
-            <RecentPromptHelper
-              value={s.positive}
-              onChange={editPositive}
-              textareaRef={promptTextareaRef}
-            />
-            {profile.negative && (
-              <>
-                <button
-                  onClick={() => setNegative(!negative)}
-                  aria-expanded={negative}
-                  className="mt-3 flex min-h-8 w-full items-center justify-between gap-2 text-xs font-semibold text-muted"
-                >
-                  네거티브 프롬프트
-                  <ChevronDown size={15} className={negative ? 'rotate-180' : ''} />
-                </button>
-                {negative && (
-                  <>
-                    <label htmlFor="negative" className="sr-only">
-                      네거티브 프롬프트
-                    </label>
-                    <DraftTextarea
-                      ref={negativeTextareaRef}
-                      id="negative"
-                      className="field mt-1.5 min-h-16 resize-y text-xs leading-relaxed"
-                      style={negativeStyle}
-                      value={s.negative}
-                      onValueChange={(v) => patch({ negative: v })}
-                      placeholder={video ? '영상에서 제외할 요소' : '이미지에서 제외할 요소'}
-                    />
-                    {video && s.cfg <= 1 && (
-                      <p className="mt-1.5 text-2xs text-muted">
-                        영상은 상세 설정의 CFG가 1보다 클 때 네거티브 프롬프트를 적용해요
-                      </p>
-                    )}
-                  </>
-                )}
-              </>
-            )}
-          </Section>
-          <Section title="상세 설정" icon={video ? Film : SlidersHorizontal}>
-            <div>
-              <div
-                data-ui-audit-row
-                className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end gap-1.5"
-              >
+          {(referenceAttached || s.editSource) &&
+            !video &&
+            (referenceStrengthSupported ? (
+              <div className="mt-3">
                 <Numeric
-                  label="너비"
-                  value={s.width}
-                  onChange={(width) => patch({ width })}
-                  {...sizeRange}
-                  step={profile.multiple}
-                />
-                <IconButton
-                  icon={ArrowLeftRight}
-                  label="가로와 세로 바꾸기"
-                  className="h-9 w-9"
-                  onClick={() => patch({ width: s.height, height: s.width })}
-                />
-                <Numeric
-                  label="높이"
-                  value={s.height}
-                  onChange={(height) => patch({ height })}
-                  {...sizeRange}
-                  step={profile.multiple}
+                  label="참조 이미지 강도"
+                  value={s.referenceStrength ?? 0.65}
+                  onChange={(referenceStrength) => patch({ referenceStrength })}
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  help="값이 높을수록 첨부한 사진의 형태와 구성을 더 유지해요"
                 />
               </div>
-            </div>
-            {(referenceAttached || s.editSource) &&
-              !video &&
-              (referenceStrengthSupported ? (
-                <div className="mt-3">
-                  <Numeric
-                    label="참조 이미지 강도"
-                    value={s.referenceStrength ?? 0.65}
-                    onChange={(referenceStrength) => patch({ referenceStrength })}
-                    min={0}
-                    max={1}
-                    step={0.05}
-                    help="값이 높을수록 첨부한 사진의 형태와 구성을 더 유지해요"
-                  />
-                </div>
-              ) : (
-                <p className="mt-3 text-2xs text-muted">
-                  {profile.automatic && !profile.automatic.bindings.some((b) => b.key === 'photo')
-                    ? '이 프로필은 사진 입력 연결이 필요해요'
-                    : '이 모델의 참조 이미지 강도는 고정돼 있어요'}
-                </p>
-              ))}
-            {video ? <VideoSettings /> : !profile.automatic && <ImageExtras />}
-            <GenerationSettings />
-          </Section>
-        </fieldset>
-      </div>
-      <aside className="min-w-0 lg:sticky lg:top-0 lg:w-[37%] lg:self-start">
-        <PreviewPanel />
-      </aside>
-    </div>
+            ) : (
+              <p className="mt-3 text-2xs text-muted">
+                {profile.automatic && !profile.automatic.bindings.some((b) => b.key === 'photo')
+                  ? '이 프로필은 사진 입력 연결이 필요해요'
+                  : '이 모델의 참조 이미지 강도는 고정돼 있어요'}
+              </p>
+            ))}
+          {video ? <VideoSettings /> : !profile.automatic && <ImageExtras />}
+          <GenerationSettings />
+        </Section>
+      </fieldset>
+    </>
   );
 }
 const FINISH_REFINES = [
@@ -648,13 +671,17 @@ function RecentPromptHelper(props: Omit<ComponentProps<typeof PromptHelper>, 'jo
   return <PromptHelper {...props} jobs={jobs} />;
 }
 
-function PreviewPanel() {
-  const { jobs, video } = useStudioSelector((state) => ({
+// Workflow mode shows workflow jobs of any media; profile tasks show their own media.
+function PreviewPanel({ workflow = false }: { workflow?: boolean }) {
+  const { jobs, profileVideo } = useStudioSelector((state) => ({
     jobs: state.jobs,
-    video: isVideoFamily(state.settings.architecture),
+    profileVideo: isVideoFamily(state.settings.architecture),
   }));
   const [pickedId, setPickedId] = useState('');
-  const sameKind = jobs.filter((job) => Boolean(job.video) === video);
+  const sameKind = workflow
+    ? jobs.filter((job) => job.settings.workflow)
+    : jobs.filter((job) => Boolean(job.video) === profileVideo);
+  const video = workflow ? Boolean(sameKind[0]?.video) : profileVideo;
   // A new generation replaces the picked earlier video.
   const newestId = sameKind[0]?.id;
   useEffect(() => setPickedId(''), [newestId]);
@@ -662,12 +689,12 @@ function PreviewPanel() {
   const lastComplete = sameKind.find(
     (j) => j.status === 'complete' && (j.video ? Boolean(j.videos?.length) : j.images.length > 0),
   );
-  const recent = video ? sameKind.slice(0, 20) : [];
+  const recent = video || workflow ? sameKind.slice(0, 20) : [];
   return (
     <div className="flex flex-col gap-2.5 rounded-xl border border-line bg-white p-3.5 sm:p-4">
       {recent.length > 1 && (
         <SelectControl
-          aria-label="최근 생성 영상"
+          aria-label={workflow ? '최근 워크플로 작업' : '최근 생성 영상'}
           value={latest?.id || ''}
           onChange={(e) => setPickedId(e.target.value)}
         >
@@ -679,7 +706,8 @@ function PreviewPanel() {
                 hour: '2-digit',
                 minute: '2-digit',
               })}{' '}
-              | {job.settings.positive.slice(0, 40) || '(프롬프트 없음)'}
+              |{' '}
+              {job.settings.positive.slice(0, 40) || job.settings.workflowName || '(프롬프트 없음)'}
             </option>
           ))}
         </SelectControl>
