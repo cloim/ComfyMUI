@@ -482,8 +482,9 @@ export function WorkflowRunner() {
     }
   }
 
-  // An on/off field and the fields it brings show together in a bordered group.
-  function renderItem(id: string): ReactNode {
+  // Each input sits on its own card. An on/off field and the fields it brings share one card;
+  // the fields inside it (`nested`) get no card of their own.
+  function renderItem(id: string, nested = false): ReactNode {
     if (inCard.has(id)) return null;
     const index = fields.indexOf(id);
     const source = sources.get(id)!;
@@ -566,17 +567,25 @@ export function WorkflowRunner() {
       />
     );
     const lora = id === loraField ? loraBlock : null;
-    if (!groups.has(id)) return [field, lora];
+    if (!groups.has(id)) {
+      if (nested || isLoraCard) return [field, lora];
+      return [
+        <div key={`card-${id}`} className="input-card">
+          {field}
+        </div>,
+        lora,
+      ];
+    }
     return (
       <div
         key={`group-${id}`}
         role="group"
         aria-label={labels[index]}
-        className="flex min-w-0 flex-col gap-3.5 rounded-lg border border-line p-2.5"
+        className="input-card gap-3.5"
       >
         {field}
         {lora}
-        {fields.filter((x) => owner.get(x) === id).map(renderItem)}
+        {fields.filter((x) => owner.get(x) === id).map((x) => renderItem(x, true))}
         {loraGroup === id && loraBlock}
       </div>
     );
@@ -586,8 +595,8 @@ export function WorkflowRunner() {
   const ready = connected && Boolean(compiled) && !busy && !running && !uploading && !writing;
   return (
     <>
-      {/* The workflow list and refresh share one row. */}
-      <section className="panel">
+      {/* The workflow list and refresh share one row above the inputs, outside a panel. */}
+      <section>
         <div className="flex min-w-0 items-center gap-2" data-ui-audit-row>
           <div className="min-w-0 flex-1">
             <SelectControl
@@ -650,6 +659,7 @@ export function WorkflowRunner() {
       </section>
       {compiled && (
         <Section
+          plain
           title="입력"
           icon={ListChecks}
           action={
@@ -664,7 +674,7 @@ export function WorkflowRunner() {
                 표시할 입력이 없어요. 입력 항목 편집에서 바꿀 값을 골라 주세요
               </p>
             )}
-            {fields.filter((id) => !owner.has(id)).map(renderItem)}
+            {fields.filter((id) => !owner.has(id)).map((id) => renderItem(id))}
             {!loraPlaced && loraBlock}
             {!anchor && Boolean(inputs.loras?.length) && (
               <p role="status" className="px-1 text-2xs leading-relaxed text-muted">
@@ -675,7 +685,7 @@ export function WorkflowRunner() {
           </div>
           {/* Count and 만들기 sit in the top bar; what the run is doing shows here. */}
           {(writing || compiled.media === 'video') && (
-            <div className="mt-4 flex items-center gap-2 border-t border-line pt-3.5">
+            <div className="mt-3 flex items-center gap-2 px-1">
               <p aria-live="polite" className="min-w-0 flex-1 text-2xs leading-relaxed text-muted">
                 {writing ? '프롬프트를 쓰고 있어요' : '영상을 만드는 워크플로예요'}
               </p>
@@ -762,7 +772,7 @@ function LoraCard({
 }) {
   const missing = !choices.includes(name);
   return (
-    <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-line p-2.5">
+    <div className="input-card">
       <div className="flex min-h-4 items-center justify-between gap-2">
         <span className="text-xs font-semibold text-ink/80">{label}</span>
         {onRemove && (

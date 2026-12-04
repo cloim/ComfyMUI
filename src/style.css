@@ -91,6 +91,13 @@
   .panel {
     @apply rounded-xl border border-line bg-white p-3.5 sm:p-4;
   }
+  /* One input on the create screen; a card inside another card becomes an inset box. */
+  .input-card {
+    @apply flex min-w-0 flex-col gap-2 rounded-xl border border-line bg-white p-3;
+  }
+  .input-card .input-card {
+    @apply rounded-lg border-transparent bg-paper p-2.5;
+  }
   .btn-primary {
     @apply inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg bg-ink px-3.5 py-1.5 text-xs font-semibold text-lime transition hover:bg-ink/90 disabled:cursor-wait disabled:opacity-55;
   }

@@ -965,6 +965,7 @@ export function Section({
   action,
   help,
   collapsible = false,
+  plain = false,
 }: {
   title: string;
   icon: LucideIcon;
@@ -972,6 +973,8 @@ export function Section({
   action?: ReactNode;
   help?: ReactNode;
   collapsible?: boolean;
+  /** No panel around the section, for content that brings its own cards. */
+  plain?: boolean;
 }) {
   if (collapsible) {
     return (
@@ -991,7 +994,7 @@ export function Section({
     );
   }
   return (
-    <section className="panel">
+    <section className={plain ? undefined : 'panel'}>
       <div className="mb-3 flex items-center justify-between gap-2.5">
         <div className="flex min-w-0 items-center gap-1">
           <h2 className="flex items-center gap-2 text-sm font-bold">
