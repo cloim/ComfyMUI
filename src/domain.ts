@@ -100,6 +100,7 @@ export type Job = {
   images: ImageRef[];
   video?: true;
   videos?: ImageRef[];
+  text?: string;
   livePreview?: string;
   error?: string;
   favorite?: boolean;

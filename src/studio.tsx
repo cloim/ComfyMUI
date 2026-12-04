@@ -34,18 +34,26 @@ import {
 } from './api';
 import { startConnection } from './connection';
 import {
+  addImages,
   addLoras,
   compileWorkflow,
   emptyInputs,
+  fieldRole,
   graphRecord,
+  imageRef,
   imageValue,
   loadWorkflow,
+  promptContext,
   rerunValues,
+  runOverrides,
   runSeeds,
   workflowMedia,
   workflowSettings,
+  type ExtraLora,
   type WorkflowInputs,
+  type WorkflowValues,
 } from './workflow-runner';
+import { writePrompt, type AssistEncoder } from './assist';
 import { parseBinaryPreview } from './preview';
 import { useDownloadTracker } from './downloads';
 import { deleteOutputFiles, outputKey } from './outputs';
@@ -62,6 +70,85 @@ import {
 } from './gallery';
 import type { FamilyAssignments } from './models';
 import { useDatabaseState } from './db-state';
+
+const PENDING_RUN_KEY = 'cm-pending-workflow-run';
+const PENDING_RUN_TTL = 10 * 60 * 1000;
+
+export type WorkflowRunPlan = {
+  base: string;
+  path: string;
+  count: number;
+  fields: string[];
+  staleIds: string[];
+  values: WorkflowValues;
+  random: Record<string, boolean>;
+  intents: Record<string, string>;
+  direct: Record<string, boolean>;
+  loras: ExtraLora[];
+  images: string[];
+  encoder: AssistEncoder | null;
+  assistId?: string;
+  assistFieldId?: string;
+  createdAt?: number;
+};
+
+function readPendingRun(): WorkflowRunPlan | null {
+  try {
+    const raw = sessionStorage.getItem(PENDING_RUN_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as WorkflowRunPlan;
+    if (!parsed || typeof parsed.path !== 'string' || typeof parsed.base !== 'string') return null;
+    if (!parsed.createdAt || Date.now() - parsed.createdAt > PENDING_RUN_TTL) {
+      sessionStorage.removeItem(PENDING_RUN_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function savePendingRun(plan: WorkflowRunPlan | null) {
+  try {
+    if (!plan) sessionStorage.removeItem(PENDING_RUN_KEY);
+    else sessionStorage.setItem(PENDING_RUN_KEY, JSON.stringify(plan));
+  } catch {
+    /* sessionStorage may be unavailable in restricted contexts */
+  }
+}
+
+function waitForForegroundOnline(signal?: AbortSignal, maxMs = 30000): Promise<void> {
+  if (signal?.aborted) return Promise.reject(new DOMException('cancelled', 'AbortError'));
+  const ready = () =>
+    (typeof navigator === 'undefined' || navigator.onLine !== false) &&
+    (typeof document === 'undefined' || document.visibilityState === 'visible');
+  if (ready()) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      document.removeEventListener('visibilitychange', onCheck);
+      window.removeEventListener('online', onCheck);
+    };
+    const onCheck = () => {
+      if (ready()) {
+        cleanup();
+        resolve();
+      }
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(new DOMException('cancelled', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve();
+    }, maxMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    document.addEventListener('visibilitychange', onCheck);
+    window.addEventListener('online', onCheck);
+  });
+}
 
 function useStudioState() {
   // The text encoder the prompt helpers use; '' picks one automatically.
@@ -118,12 +205,22 @@ function useStudioState() {
   // Bumped when a model or LoRA download lands so library screens reload.
   const [libraryRevision, setLibraryRevision] = useState(0);
   const [info, setInfo] = useState<ObjectInfo | null>(null);
+  const infoRef = useRef(info);
+  infoRef.current = info;
   const [connectionState, setConnectionState] = useState<'connecting' | 'connected' | 'error'>(
     'connecting',
   );
+  const connectionStateRef = useRef(connectionState);
+  connectionStateRef.current = connectionState;
   const [connectionError, setConnectionError] = useState('');
   const [notice, setNotice] = useState('');
   const [online, setOnline] = useState(navigator.onLine);
+  const onlineRef = useRef(online);
+  onlineRef.current = online;
+  const [workflowWriting, setWorkflowWriting] = useState('');
+  const [workflowRunning, setWorkflowRunning] = useState(false);
+  const workflowAbortRef = useRef<AbortController | null>(null);
+  const workflowResumedRef = useRef(false);
   const [socketState, setSocketState] = useState('폴링 대기');
   const isWsConnectedRef = useRef(false);
   const pendingHistoryRef = useRef(new Set<string>());
@@ -298,9 +395,9 @@ function useStudioState() {
               const onServer = (j: Job) => j.base === connection.base;
               const runningJob =
                 jobRef.current.find((j) => onServer(j) && j.status === 'running') ||
-                jobRef.current.find(
-                  (j) => onServer(j) && ['queued', 'submitting'].includes(j.status),
-                );
+                [...jobRef.current]
+                  .reverse()
+                  .find((j) => onServer(j) && ['queued', 'submitting'].includes(j.status));
               if (runningJob && !runningJob.video) {
                 lastPreviewAt.current = now;
                 const url = URL.createObjectURL(parsed.blob);
@@ -335,8 +432,10 @@ function useStudioState() {
               stage: 'sampling',
               progress: Math.min(99, Math.round((data.value / Math.max(1, data.max)) * 100)),
             });
-          if (type === 'execution_start')
-            updateJob(j.id, { status: 'running', stage: 'preparing' });
+          if (type === 'execution_start') {
+            setLivePreviewUrl('');
+            updateJob(j.id, { status: 'running', stage: 'preparing', livePreview: undefined });
+          }
           if (type === 'executing' && data.node !== null) {
             const node = j.settings.workflow?.[String(data.node)]?.class_type || '';
             updateJob(j.id, {
@@ -448,11 +547,11 @@ function useStudioState() {
   }, []);
   async function generate(input: Generation): Promise<boolean> {
     if (submitLock.current) return false;
-    if (!online) {
+    if (!onlineRef.current && !navigator.onLine) {
       notify('네트워크 연결 후 다시 생성해 주세요');
       return false;
     }
-    if (connectionState !== 'connected') {
+    if (connectionStateRef.current !== 'connected') {
       notify('연결 설정에서 서버를 확인해 주세요');
       return false;
     }
@@ -466,7 +565,7 @@ function useStudioState() {
     let workflow;
     try {
       workflow = parseWorkflow(snapshot.workflow);
-      validateAgainstServer(workflow, info!);
+      validateAgainstServer(workflow, infoRef.current!);
     } catch (e) {
       notify((e as Error).message);
       return false;
@@ -476,11 +575,12 @@ function useStudioState() {
     setLivePreviewUrl('');
     lastPreviewAt.current = 0;
     const tempId = newId();
+    const base = connectionRef.current.base;
     const job: Job = {
       id: tempId,
       createdAt: Date.now(),
       settings: snapshot,
-      base: connection.base,
+      base,
       status: 'submitting',
       progress: 0,
       images: [],
@@ -490,7 +590,7 @@ function useStudioState() {
     setJobs((all) => trimJobsPreservingFavorites([job, ...all], 500));
     try {
       const response = await submit(
-        connection.base,
+        base,
         workflow,
         clientId,
         {
@@ -518,6 +618,172 @@ function useStudioState() {
       setBusy(false);
     }
   }
+
+  function cancelWorkflowPrep() {
+    workflowAbortRef.current?.abort();
+  }
+
+  // Runs prompt translation (if needed) and queues `plan.count` workflow executions.
+  // Lives in StudioProvider + sessionStorage so switching mobile apps, navigating tabs,
+  // or a mobile OS tab reload during prompt translation does not cancel the generation.
+  async function runWorkflow(plan: WorkflowRunPlan, loadedDoc?: unknown) {
+    if (workflowAbortRef.current) return;
+    const currentInfo = infoRef.current;
+    if (!currentInfo) return;
+    const controller = new AbortController();
+    workflowAbortRef.current = controller;
+    setWorkflowRunning(true);
+    let pending: WorkflowRunPlan = { ...plan, createdAt: plan.createdAt || Date.now() };
+    savePendingRun(pending);
+    try {
+      const workflowDoc =
+        loadedDoc ?? (await loadWorkflow(pending.base, pending.path, controller.signal));
+      const values: WorkflowValues = { ...pending.values };
+      let compiled = compileWorkflow(workflowDoc, currentInfo, values);
+      const encoder = pending.encoder;
+      if (pending.staleIds.length > 0 && encoder) {
+        const remaining = [...pending.staleIds];
+        while (remaining.length > 0) {
+          const id = remaining[0];
+          setWorkflowWriting(id);
+          const context = promptContext(
+            {
+              ...compiled,
+              graph: addImages(addLoras(compiled.graph, pending.loras), pending.images),
+            },
+            values,
+          );
+          const resumeId = pending.assistFieldId === id ? pending.assistId : undefined;
+          const text = await writePrompt(
+            pending.base,
+            encoder,
+            {
+              mode: context.mode,
+              idea: pending.intents[id] ?? '',
+              video: context.video,
+              reference: context.reference,
+              ...(context.model && { model: context.model, loras: context.loras }),
+            },
+            context.photo ? imageRef(context.photo) : undefined,
+            controller.signal,
+            {
+              promptId: resumeId,
+              onSubmitted: (assistId) => {
+                pending = { ...pending, assistId, assistFieldId: id };
+                savePendingRun(pending);
+              },
+            },
+          );
+          values[id] = text;
+          remaining.shift();
+          pending = {
+            ...pending,
+            values: { ...values },
+            staleIds: [...remaining],
+            assistId: undefined,
+            assistFieldId: undefined,
+          };
+          savePendingRun(pending);
+          setWorkflowInputs((all) => {
+            const cur = all[pending.path] || emptyInputs;
+            return {
+              ...all,
+              [pending.path]: {
+                ...cur,
+                values: { ...cur.values, [id]: text },
+                converted: { ...cur.converted, [id]: pending.intents[id] ?? '' },
+              },
+            };
+          });
+          compiled = compileWorkflow(workflowDoc, currentInfo, values);
+        }
+        setWorkflowWriting('');
+      }
+
+      // If prompt translation finished while the mobile app was backgrounded or offline,
+      // wait briefly for foreground/network if connection is not ready yet.
+      if (!navigator.onLine || connectionStateRef.current !== 'connected') {
+        await waitForForegroundOnline(controller.signal, 30000);
+        if (connectionStateRef.current !== 'connected') reconnect();
+      }
+
+      const byId = new Map(compiled.sources.map((s) => [s.id, s]));
+      const roles = new Map(compiled.sources.map((s) => [s.id, fieldRole(s, compiled.graph)]));
+      const isKorean = (id: string) =>
+        roles.get(id) === 'prompt' && Boolean(pending.encoder) && !pending.direct[id];
+      const prompts = pending.fields.filter((id) => roles.get(id) === 'prompt' && byId.has(id));
+      const prompt = prompts
+        .map((id) => values[id] ?? byId.get(id)!.value)
+        .find((value): value is string => typeof value === 'string' && Boolean(value.trim()));
+      const intent = prompts
+        .filter(isKorean)
+        .map((id) => pending.intents[id] ?? '')
+        .find((text) => text.trim());
+      const intents = Object.fromEntries(
+        prompts
+          .filter(isKorean)
+          .flatMap((id) => ((pending.intents[id] ?? '').trim() ? [[id, pending.intents[id]]] : [])),
+      );
+      for (let i = 0; i < pending.count; i++) {
+        if (controller.signal.aborted) break;
+        const overrides = runOverrides(
+          compiled.sources,
+          pending.fields,
+          values,
+          pending.random,
+          randomSeed,
+        );
+        const { graph, sources } = compileWorkflow(workflowDoc, currentInfo, overrides);
+        const seeds = runSeeds(sources, overrides);
+        const settings = workflowSettings(
+          addImages(addLoras(graph, pending.loras), pending.images),
+          pending.path,
+          {
+            values: Object.fromEntries(Object.entries(values).filter(([id]) => !(id in seeds))),
+            seeds,
+            ...(pending.loras.length > 0 && { loras: pending.loras }),
+            ...(Object.keys(intents).length > 0 && { intents }),
+          },
+          prompt || '',
+          intent,
+        );
+        let ok = await generate(settings);
+        if (
+          !ok &&
+          !controller.signal.aborted &&
+          (document.visibilityState === 'hidden' || !navigator.onLine)
+        ) {
+          // Mobile OS can drop a background fetch right when prompt writing finishes.
+          // Wait until the user returns to the app and retry queuing once.
+          await waitForForegroundOnline(controller.signal, 60000);
+          ok = await generate(settings);
+        }
+        if (!ok) break;
+      }
+      savePendingRun(null);
+    } catch (error) {
+      savePendingRun(null);
+      if ((error as Error).name !== 'AbortError') notify((error as Error).message);
+    } finally {
+      workflowAbortRef.current = null;
+      setWorkflowWriting('');
+      setWorkflowRunning(false);
+    }
+  }
+
+  // Resumes an in-flight prompt-translation run if mobile OS discarded and reloaded the tab.
+  useEffect(() => {
+    if (workflowResumedRef.current || connectionState !== 'connected' || !info) return;
+    const pending = readPendingRun();
+    if (!pending) return;
+    workflowResumedRef.current = true;
+    if (pending.base !== connection.base) {
+      savePendingRun(null);
+      return;
+    }
+    notify('프롬프트 변환을 이어서 진행하고 있어요');
+    void runWorkflow(pending);
+  }, [connectionState, info, connection.base]);
 
   // Opens the workflow of a job. `all` restores everything it ran with, its seeds fixed, so
   // the same result comes again; `seed` keeps the current entries and fixes only the seeds.
@@ -887,8 +1153,10 @@ function useStudioState() {
       notify((e as Error).message);
     }
   }
-  const hasActiveJob = jobs.some((j) => ['submitting', 'queued', 'running'].includes(j.status));
-  const isRunning = jobs.some((j) => ['submitting', 'running'].includes(j.status));
+  const hasActiveJob =
+    workflowRunning || jobs.some((j) => ['submitting', 'queued', 'running'].includes(j.status));
+  const isRunning =
+    workflowRunning || jobs.some((j) => ['submitting', 'running'].includes(j.status));
   // Server jobs continue without keeping an audio pipeline or phone screen awake.
   useEffect(() => {
     if (hasActiveJob && power.backgroundAudio && !power.saving) {
@@ -950,7 +1218,9 @@ function useStudioState() {
           ) {
             try {
               new Notification('ComfyMUI 생성 완료', {
-                body: `${j.settings.positive.slice(0, 50) || (j.video ? '새 영상' : '새 이미지')} 생성이 끝났습니다`,
+                body: j.text
+                  ? `${j.text.slice(0, 50)} 프롬프트 추출이 끝났습니다`
+                  : `${j.settings.positive.slice(0, 50) || (j.video ? '새 영상' : '새 이미지')} 생성이 끝났습니다`,
                 icon: '/icon-192.png',
               });
             } catch {}
@@ -1083,6 +1353,10 @@ function useStudioState() {
     online,
     socketState,
     generate,
+    runWorkflow,
+    cancelWorkflowPrep,
+    workflowWriting,
+    workflowRunning,
     openWorkflowRun,
     rerunWorkflow,
     sendImageToWorkflow,

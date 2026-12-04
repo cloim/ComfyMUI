@@ -10,6 +10,8 @@ import {
   Share2,
   Trash2,
   ImageDown,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { type Job, jobFile as resultFile, jobSize } from '../domain';
@@ -43,12 +45,12 @@ export function Result({
   const [cancelling, setCancelling] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
   const {
     notify,
     cancel,
     generate,
     busy,
-    livePreviewUrl,
     openWorkflowRun,
     rerunWorkflow,
     sendImageToWorkflow,
@@ -94,9 +96,10 @@ export function Result({
       setRegenerating(false);
     }
   }
-  const previewImg = active ? job?.livePreview || livePreviewUrl || null : null;
-  const hasImage = (j?: Job): j is Job => j?.status === 'complete' && Boolean(resultFile(j));
-  const shown = hasImage(job) ? job : hasImage(fallback) ? fallback : undefined;
+  const previewImg = job?.status === 'running' ? job.livePreview || null : null;
+  const hasFile = (j?: Job): j is Job => j?.status === 'complete' && Boolean(resultFile(j));
+  const hasText = Boolean(job?.status === 'complete' && job.text && !resultFile(job));
+  const shown = hasText ? undefined : hasFile(job) ? job : hasFile(fallback) ? fallback : undefined;
   const showingFallback = Boolean(shown && shown !== job);
   const shownFile = resultFile(shown);
   const source = shown && shownFile ? imageUrl(shown.base, shownFile) : '';
@@ -104,6 +107,16 @@ export function Result({
   const isVideo = job ? Boolean(job.video) : video;
   const generatedImage = Boolean(shown) && !shownVideo;
   const canExpand = !active && !imageFailed && generatedImage;
+  async function copyText(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      notify('프롬프트를 복사했어요');
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      notify('클립보드 복사에 실패했어요. 텍스트를 직접 선택해 복사해 주세요');
+    }
+  }
   const fromWorkflow = Boolean(job?.settings.workflowName);
   // Records made before workflows replaced the model presets keep their length and steps.
   const clip =
@@ -163,11 +176,32 @@ export function Result({
           )}
         </div>
       )}
-      <div
-        style={{ aspectRatio: frameRatio }}
-        className={`group relative overflow-hidden rounded-xl bg-[#d9dfd3] ${compact ? '' : 'max-h-[480px]'}`}
-      >
-        {!previewImg && !source && (
+      {hasText && !active ? (
+        <div className="relative rounded-xl border border-line bg-paper p-4">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-ink/80">추출된 프롬프트</span>
+            {onDelete && (
+              <button
+                type="button"
+                aria-label="기록 삭제"
+                title="기록 삭제"
+                onClick={() => onDelete()}
+                className="flex h-7 w-7 items-center justify-center rounded-full text-muted transition-colors hover:bg-red-50 hover:text-red-600"
+              >
+                <Trash2 size={14} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          <p className="max-h-[420px] select-text overflow-y-auto whitespace-pre-wrap text-sm leading-relaxed text-ink [overflow-wrap:anywhere]">
+            {job!.text}
+          </p>
+        </div>
+      ) : (
+        <div
+          style={{ aspectRatio: frameRatio }}
+          className={`group relative overflow-hidden rounded-xl bg-[#d9dfd3] ${compact ? '' : 'max-h-[480px]'}`}
+        >
+        {!active && !previewImg && !source && (
           <div className="absolute inset-0 flex items-center justify-center p-4 text-center text-xs text-muted">
             {isVideo ? '아직 생성한 영상이 없어요' : '아직 생성한 이미지가 없어요'}
           </div>
@@ -367,6 +401,7 @@ export function Result({
           </div>
         )}
       </div>
+      )}
       {job && !compact && (
         <div className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -450,6 +485,16 @@ export function Result({
           {job.status === 'complete' && (
             <>
               <div className="flex flex-wrap gap-1.5">
+                {hasText && job.text && (
+                  <button
+                    type="button"
+                    className="btn-primary flex-1 min-w-[112px]"
+                    onClick={() => void copyText(job.text!)}
+                  >
+                    {copied ? <Check size={14} /> : <Copy size={14} />}
+                    {copied ? '복사됨' : '프롬프트 복사'}
+                  </button>
+                )}
                 {!job.video && job.images[0] && imageActions(job)}
                 {fromWorkflow && (
                   <Link
@@ -487,7 +532,7 @@ export function Result({
                     변형 생성
                   </button>
                 )}
-                {!job.video && (
+                {!job.video && job.images[0] && (
                   <>
                     <button
                       className="btn-secondary flex-1 min-w-[112px]"
@@ -505,16 +550,18 @@ export function Result({
                     </button>
                   </>
                 )}
-                <a
-                  className="btn-secondary flex-1 min-w-[112px]"
-                  href={source}
-                  download={resultFile(job)?.filename}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  <Download size={14} />
-                  {job.video ? 'MP4 저장' : '이미지 저장'}
-                </a>
+                {resultFile(job) && (
+                  <a
+                    className="btn-secondary flex-1 min-w-[112px]"
+                    href={source}
+                    download={resultFile(job)?.filename}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <Download size={14} />
+                    {job.video ? 'MP4 저장' : '이미지 저장'}
+                  </a>
+                )}
               </div>
               {job.images.length > 1 && (
                 <div className="flex flex-wrap gap-1.5">

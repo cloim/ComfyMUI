@@ -55,3 +55,16 @@ it('uses the MP4 from SaveVideo even when ComfyUI reports it in images', () => {
     images: [image],
   });
 });
+
+it('completes text-only workflows from PreviewAny text outputs', () => {
+  const item = {
+    outputs: { '4': { text: ['<think>check</think>\n"Prompt: A sunlit mountain cabin."'] } },
+    status: { completed: true, status_str: 'success' },
+  };
+  expect(completedJobPatch(item)).toEqual({
+    status: 'complete',
+    progress: 100,
+    error: undefined,
+    text: 'A sunlit mountain cabin.',
+  });
+});

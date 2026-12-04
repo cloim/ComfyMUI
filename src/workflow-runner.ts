@@ -10,7 +10,14 @@ import {
   type Workflow,
   type WorkflowRun,
 } from './domain';
-import { assetFamily, families, inferFamily, modelSources, type FamilyAssignments } from './models';
+import {
+  assetFamily,
+  families,
+  inferFamily,
+  modelSources,
+  type FamilyAssignments,
+  type ModelFamily,
+} from './models';
 export type { ExtraLora } from './domain';
 
 // Runs workflows saved in ComfyUI (user/default/workflows) without the ComfyUI editor.
@@ -557,7 +564,7 @@ const isImage = (s: WidgetSource) =>
   Boolean(s.spec?.[1]?.image_upload) || (s.nodeType === 'LoadImage' && s.widget === 'image');
 const isText = (s: WidgetSource) =>
   !/filename|expression|code|script|json|template/i.test(s.widget) &&
-  !/Math|Expression|Python|Script/i.test(s.nodeType) &&
+  !/Math|Expression|Python|Script|ComfyMUIGPUTextGenerate/i.test(s.nodeType) &&
   (Boolean(s.spec?.[1]?.multiline) ||
     (/^CLIPTextEncode/.test(s.nodeType) && s.widget === 'text')) &&
   typeof s.value === 'string';
@@ -589,15 +596,26 @@ export function fieldRole(source: WidgetSource, graph: Workflow): FieldRole {
 }
 
 // Values a flat workflow offers on purpose: a primitive the author named (such as an on/off
-// switch for a LoRA or a duration) and the file and strengths of a LoRA that runs.
+// switch for a LoRA or a duration), an upscale model selector and the file and strengths
+// of a LoRA that runs.
 const offered = (s: WidgetSource) =>
   (/^Primitive/.test(s.nodeType) && Boolean(s.customTitle)) ||
+  (s.nodeType === 'UpscaleModelLoader' && s.widget === 'model_name') ||
+  (s.nodeType === 'ComfyMUIGPUTextGenerate' && s.widget === 'prompt') ||
   (loraTypes.includes(s.nodeType) && /^(lora_name|strength_model|strength_clip)$/.test(s.widget));
 
 // Fields shown before the user picks their own: prompts, input photos, size and seed,
 // every widget the workflow author promoted to a subgraph input and the offered values.
 export function suggestFields({ sources, graph }: CompiledWorkflow) {
   const order: FieldRole[] = ['prompt', 'trigger', 'negative', 'image', 'size', 'seed', 'other'];
+  // Within 'other', primary workflow inputs (upscale model, named numeric/text primitives)
+  // show ahead of optional switches such as 'LoRA 사용' or '디테일 보정'.
+  const otherRank = (s: WidgetSource) =>
+    s.nodeType === 'UpscaleModelLoader'
+      ? 0
+      : /^Primitive/.test(s.nodeType) && typeof s.value !== 'boolean'
+        ? 1
+        : 2;
   return sources
     .filter((s) => editable(s))
     .map((s, index) => ({ s, index, role: fieldRole(s, graph) }))
@@ -606,20 +624,65 @@ export function suggestFields({ sources, graph }: CompiledWorkflow) {
         (role !== 'other' || s.promoted || offered(s) || notInstalled(s, s.value)) &&
         !(role === 'prompt' && /system/i.test(`${s.label || ''} ${s.customTitle || ''}`)),
     )
-    .sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role) || a.index - b.index)
+    .sort(
+      (a, b) =>
+        order.indexOf(a.role) - order.indexOf(b.role) ||
+        (a.role === 'other' ? otherRank(a.s) - otherRank(b.s) : 0) ||
+        a.index - b.index,
+    )
     .map(({ s }) => s.id);
 }
 
-// The choices to offer. A model list keeps the models of the same family as the model the
-// workflow was saved with (Krea 2, Flux, ...), else those in its folder, else everything.
-// The current value always stays listed.
+// The model family a graph uses: from its text encoder type, else its model file.
+export function workflowFamily(
+  graph: Workflow,
+  assignments: FamilyAssignments = {},
+): ModelFamily | null {
+  const nodes = Object.values(graph);
+  const clipType = nodes
+    .filter((n) => /^(Dual)?CLIPLoader/.test(n.class_type))
+    .map((n) => n.inputs.type)
+    .find((v): v is string => typeof v === 'string');
+  const fromClip = families.find((f) => f.clipType === clipType)?.id;
+  if (fromClip) return fromClip;
+  const model =
+    nodes
+      .map((n) => n.inputs[modelSources.find((s) => s.loader === n.class_type)?.field ?? ''])
+      .find((v): v is string => typeof v === 'string') ||
+    nodes
+      .filter((n) => n.class_type === 'UpscaleModelLoader')
+      .map((n) => n.inputs.model_name)
+      .find((v): v is string => typeof v === 'string') ||
+    nodes
+      .filter((n) => n.class_type === 'ComfyMUIGPUTextGenerate')
+      .map((n) => n.inputs.clip_name)
+      .find((v): v is string => typeof v === 'string') ||
+    '';
+  return model ? assetFamily('model', model, assignments) : null;
+}
+
+// The choices to offer. A model or LoRA list keeps items of the same family as the workflow
+// (or the saved model's folder), else everything. The current value always stays listed.
 export function fieldChoices(
   source: WidgetSource,
   value: unknown,
   assignments: FamilyAssignments = {},
+  graph?: Workflow,
 ) {
   const all = specChoices(source.spec).filter((c): c is string => typeof c === 'string');
   const saved = source.value;
+  if (source.nodeType === 'UpscaleModelLoader') {
+    const usable = all.filter((c) => c === value || !/BROKEN|NCNN|\.bin$/i.test(c));
+    return usable.length > 0 ? usable : all;
+  }
+  if (/^lora_name(_\d+)?$/.test(source.widget)) {
+    const family =
+      (graph && workflowFamily(graph, assignments)) ||
+      (typeof saved === 'string' && saved ? assetFamily('lora', saved, assignments) : null);
+    if (!family) return all;
+    const same = all.filter((c) => c === value || assetFamily('lora', c, assignments) === family);
+    return same.length > 0 ? same : all;
+  }
   if (!/^(ckpt|unet)_name(_\d+)?$/.test(source.widget) || typeof saved !== 'string') return all;
   const family = assetFamily('model', saved, assignments);
   const path = (name: string) => name.replaceAll('\\', '/');
@@ -771,9 +834,17 @@ export function fieldLabel(source: WidgetSource, role: FieldRole) {
     const name = sizeNames[source.widget.replace(/_\d+$/, '')] || friendlyName(source.widget);
     return named ? `${named} · ${name}` : name;
   }
-  const name = friendlyName(source.widget);
+  const name =
+    source.nodeType === 'UpscaleModelLoader' && source.widget === 'model_name'
+      ? '업스케일 모델'
+      : friendlyName(source.widget);
   // A primitive is named for what it sets, and a subgraph input by its own name.
-  if (source.widget === 'value' && named) return named;
+  if (
+    (source.widget === 'value' ||
+      (source.nodeType === 'ComfyMUIGPUTextGenerate' && source.widget === 'prompt')) &&
+    named
+  )
+    return named;
   if (source.promoted) return name;
   if (named) return `${named} · ${name}`;
   return knownInput(source.widget) ? name : `${source.title} · ${name}`;
@@ -786,8 +857,8 @@ export const megapixelSteps = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];
 export type SizeChoice = { ratio: string; megapixels: number };
 const MEGAPIXEL = 1024 * 1024;
 const ratioValue = (ratio: string) => {
-  const [a, b] = ratio.split(':').map(Number);
-  return a / b;
+  const match = /(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)/.exec(ratio);
+  return match ? Number(match[1]) / Number(match[2]) : NaN;
 };
 const isPixelSize = (s: WidgetSource) =>
   typeof s.value === 'number' &&
@@ -796,7 +867,7 @@ const isPixelSize = (s: WidgetSource) =>
   (Boolean(s.promoted) || /Empty|Latent|Resolution/i.test(s.nodeType));
 const nodeOf = (s: WidgetSource) => s.id.slice(0, s.id.lastIndexOf('#'));
 
-// The width field of each pair with the height set on the same node.
+// Each size pair on a node: width with height, or aspect_ratio with megapixels.
 export function sizePairs(sources: WidgetSource[]) {
   const sizes = sources.filter(isPixelSize);
   const pairs = new Map<string, string>();
@@ -806,16 +877,30 @@ export function sizePairs(sources: WidgetSource[]) {
     );
     if (height) pairs.set(width.id, height.id);
   }
+  for (const ratio of sources.filter(
+    (s) =>
+      typeof s.value === 'string' &&
+      !s.widget.includes('.') &&
+      /^aspect_ratio(_\d+)?$/.test(s.widget),
+  )) {
+    const megapixels = sources.find(
+      (s) =>
+        typeof s.value === 'number' &&
+        s.widget === ratio.widget.replace('aspect_ratio', 'megapixels') &&
+        nodeOf(s) === nodeOf(ratio),
+    );
+    if (megapixels) pairs.set(ratio.id, megapixels.id);
+  }
   return pairs;
 }
 
-// The pixel size for a ratio and pixel count, on a 16 pixel grid within the node's limits.
-export function sizeFor(choice: SizeChoice, width: WidgetSource, height: WidgetSource) {
+// The pixel size for a ratio and pixel count, on a 16 pixel grid within optional limits.
+export function sizeFor(choice: SizeChoice, width?: WidgetSource, height?: WidgetSource) {
   const area = choice.megapixels * MEGAPIXEL;
   const ratio = ratioValue(choice.ratio);
-  const fit = (s: WidgetSource, value: number) => {
+  const fit = (s: WidgetSource | undefined, value: number) => {
     const option = (key: string, fallback: number) =>
-      typeof s.spec?.[1]?.[key] === 'number' ? (s.spec[1][key] as number) : fallback;
+      typeof s?.spec?.[1]?.[key] === 'number' ? (s.spec[1][key] as number) : fallback;
     const grid = Math.max(16, option('step', 1));
     const min = Math.ceil(option('min', 16) / grid) * grid;
     const max = Math.floor(option('max', 8192) / grid) * grid;
@@ -916,6 +1001,7 @@ export function promptContext(c: CompiledWorkflow, values: WorkflowValues) {
 // Whether sampling starts from an encoded image rather than an empty latent.
 function startsFromImage(graph: Workflow) {
   return Object.values(graph).some((node) => {
+    if (/^UltimateSDUpscale/.test(node.class_type)) return true;
     let link = node.inputs.latent_image;
     for (let step = 0; step < 12 && Array.isArray(link); step++) {
       const source = graph[String(link[0])];
@@ -983,6 +1069,99 @@ export function addLoras(graph: Workflow, loras: ExtraLora[]): Workflow {
       },
       _meta: { title: `LoRA ${index + 2}` },
     };
+  });
+  return result;
+}
+
+export type ReferenceAnchor = {
+  targetId: string;
+  loadId: string;
+  mode: 'qwen' | 'qwen_plus' | 'h3' | 'stitch';
+};
+
+// The multi-reference node and its first LoadImage node, for adding extra reference images.
+export function referenceAnchor(graph: Workflow): ReferenceAnchor | undefined {
+  const loadFrom = (link: unknown) => {
+    if (!Array.isArray(link)) return undefined;
+    const id = String(link[0]);
+    return graph[id]?.class_type === 'LoadImage' ? id : undefined;
+  };
+  for (const [id, node] of Object.entries(graph)) {
+    if (node.class_type === 'TextEncodeQwenImage21' && node.inputs.resolution !== 0) {
+      const loadId = loadFrom(node.inputs['images.image_1']);
+      if (loadId) return { targetId: id, loadId, mode: 'qwen' };
+    }
+    if (node.class_type === 'TextEncodeQwenImageEditPlus') {
+      const loadId = loadFrom(node.inputs.image1);
+      if (loadId) return { targetId: id, loadId, mode: 'qwen_plus' };
+    }
+    if (node.class_type === 'MiniMaxH3ReferenceToVideo') {
+      const loadId = loadFrom(node.inputs['ref_images.ref_image_0']);
+      if (loadId) return { targetId: id, loadId, mode: 'h3' };
+    }
+    if (node.class_type === 'ImageStitch') {
+      const loadId = loadFrom(node.inputs.image1);
+      if (loadId) return { targetId: id, loadId, mode: 'stitch' };
+    }
+  }
+  return undefined;
+}
+
+export function addImages(graph: Workflow, images: string[]): Workflow {
+  const anchor = referenceAnchor(graph);
+  const extra = images.filter(Boolean);
+  if (!anchor || !extra.length) return graph;
+  const result: Workflow = Object.fromEntries(
+    Object.entries(graph).map(([id, node]) => [id, { ...node, inputs: { ...node.inputs } }]),
+  );
+  if (anchor.mode === 'stitch') {
+    let tail = anchor.targetId;
+    extra.forEach((image, index) => {
+      const loadId = `cm-image-${index + 1}`;
+      result[loadId] = {
+        class_type: 'LoadImage',
+        inputs: { image },
+        _meta: { title: `참조 이미지 ${index + 2}` },
+      };
+      const node = result[tail];
+      if (node.inputs.image2 === undefined) {
+        node.inputs.image2 = [loadId, 0];
+        return;
+      }
+      const stitchId = `cm-stitch-${index + 1}`;
+      for (const other of Object.values(result)) {
+        for (const [k, v] of Object.entries(other.inputs)) {
+          if (Array.isArray(v) && String(v[0]) === tail) other.inputs[k] = [stitchId, v[1]];
+        }
+      }
+      result[stitchId] = {
+        class_type: 'ImageStitch',
+        inputs: { ...node.inputs, image1: [tail, 0], image2: [loadId, 0] },
+      };
+      tail = stitchId;
+    });
+    return result;
+  }
+  const prefix =
+    anchor.mode === 'qwen'
+      ? 'images.image_'
+      : anchor.mode === 'qwen_plus'
+        ? 'image'
+        : 'ref_images.ref_image_';
+  const target = result[anchor.targetId];
+  const existing = Object.keys(target.inputs)
+    .filter((k) => k.startsWith(prefix))
+    .map((k) => Number(k.slice(prefix.length)))
+    .filter(Number.isFinite);
+  let next = (existing.length ? Math.max(...existing) : 0) + 1;
+  extra.forEach((image, index) => {
+    const loadId = `cm-image-${index + 1}`;
+    result[loadId] = {
+      class_type: 'LoadImage',
+      inputs: { image },
+      _meta: { title: `참조 이미지 ${index + 2}` },
+    };
+    target.inputs[`${prefix}${next++}`] = [loadId, 0];
   });
   return result;
 }
@@ -1089,6 +1268,7 @@ export function reorderFields(c: CompiledWorkflow, prefs: FieldPrefs, shown: str
 // field, while its width and height still match them.
 export type WorkflowInputs = FieldPrefs & {
   loras?: ExtraLora[];
+  images?: string[];
   sizes?: Record<string, SizeChoice>;
   values: WorkflowValues;
   random: Record<string, boolean>;
@@ -1193,7 +1373,16 @@ export function graphRecord(graph: Workflow) {
   const model =
     nodes
       .map((n) => n.inputs[modelSources.find((s) => s.loader === n.class_type)?.field ?? ''])
-      .find((v): v is string => typeof v === 'string') || '';
+      .find((v): v is string => typeof v === 'string') ||
+    nodes
+      .filter((n) => n.class_type === 'UpscaleModelLoader')
+      .map((n) => n.inputs.model_name)
+      .find((v): v is string => typeof v === 'string') ||
+    nodes
+      .filter((n) => n.class_type === 'ComfyMUIGPUTextGenerate')
+      .map((n) => n.inputs.clip_name)
+      .find((v): v is string => typeof v === 'string') ||
+    '';
   const clipType = nodes
     .filter((n) => /^(Dual)?CLIPLoader/.test(n.class_type))
     .map((n) => n.inputs.type)

@@ -3,6 +3,7 @@ import type { ObjectInfo } from '../src/domain';
 import type { CompiledWorkflow, WidgetSource } from '../src/workflow-runner';
 import { gallerySettings } from '../src/gallery';
 import {
+  addImages,
   addLoras,
   arrangeFields,
   compileWorkflow,
@@ -16,6 +17,7 @@ import {
   imageValue,
   notInstalled,
   promptContext,
+  referenceAnchor,
   reorderFields,
   rerunValues,
   runOverrides,
@@ -746,6 +748,29 @@ describe('workflow jobs', () => {
     expect(sizeChoice(832, 1216)).toEqual({ ratio: '2:3', megapixels: 1 });
     expect(sizeChoice(512, 768)).toEqual({ ratio: '2:3', megapixels: 0.38 });
     expect(sizeChoice(1360, 768)).toEqual({ ratio: '16:9', megapixels: 1 });
+
+    // An aspect_ratio and megapixels pair on the same node also pairs as one size.
+    const ratioSources: WidgetSource[] = [
+      {
+        id: '9#aspect_ratio',
+        widget: 'aspect_ratio',
+        nodeType: 'FluxResolutionNode',
+        title: 'Resolution',
+        value: '3:4',
+        targets: ['9'],
+      },
+      {
+        id: '9#megapixels',
+        widget: 'megapixels',
+        nodeType: 'FluxResolutionNode',
+        title: 'Resolution',
+        value: 1,
+        targets: ['9'],
+      },
+    ];
+    expect(sizePairs(ratioSources)).toEqual(new Map([['9#aspect_ratio', '9#megapixels']]));
+    expect(sizeFor({ ratio: '3:4', megapixels: 1 })).toEqual({ width: 880, height: 1184 });
+    expect(sizeFor({ ratio: 'auto', megapixels: 1 }).width).toBeNaN();
   });
 
   it('describes a run for the history from its graph', () => {
@@ -932,5 +957,205 @@ describe('input names', () => {
         },
       ),
     ).toBe('prompt');
+  });
+
+  it('filters LoRA choices to the workflow family', () => {
+    const loraSource: WidgetSource = {
+      id: '8#lora_name',
+      widget: 'lora_name',
+      nodeType: 'LoraLoaderModelOnly',
+      title: 'Load LoRA',
+      value: 'Flux1.D/soft.safetensors',
+      spec: [
+        ['Flux1.D/soft.safetensors', 'Flux1.D/film.safetensors', 'Krea2/style.safetensors'],
+        {},
+      ],
+      targets: ['8'],
+    };
+    const fluxGraph = {
+      '1': { class_type: 'UNETLoader', inputs: { unet_name: 'Flux1.D/flux1-dev.safetensors' } },
+      '8': { class_type: 'LoraLoaderModelOnly', inputs: { lora_name: 'Flux1.D/soft.safetensors' } },
+    };
+    expect(fieldChoices(loraSource, 'Flux1.D/soft.safetensors', {}, fluxGraph)).toEqual([
+      'Flux1.D/soft.safetensors',
+      'Flux1.D/film.safetensors',
+    ]);
+    // Keeps a user-selected LoRA even if it belongs to another family.
+    expect(fieldChoices(loraSource, 'Krea2/style.safetensors', {}, fluxGraph)).toEqual([
+      'Flux1.D/soft.safetensors',
+      'Flux1.D/film.safetensors',
+      'Krea2/style.safetensors',
+    ]);
+  });
+
+  it('adds extra reference images to Qwen, MiniMax H3, and Flux ImageStitch graphs', () => {
+    const qwenGraph = {
+      '1': { class_type: 'LoadImage', inputs: { image: 'a.png' } },
+      '2': {
+        class_type: 'TextEncodeQwenImage21',
+        inputs: { resolution: 1024, 'images.image_1': ['1', 0] },
+      },
+    };
+    expect(referenceAnchor(qwenGraph)).toEqual({ targetId: '2', loadId: '1', mode: 'qwen' });
+    const qwenWithExtra = addImages(qwenGraph, ['b.png', '']);
+    expect(qwenWithExtra['cm-image-1']).toMatchObject({
+      class_type: 'LoadImage',
+      inputs: { image: 'b.png' },
+    });
+    expect(qwenWithExtra['2'].inputs['images.image_2']).toEqual(['cm-image-1', 0]);
+
+    const h3Graph = {
+      '1': { class_type: 'LoadImage', inputs: { image: 'a.png' } },
+      '2': {
+        class_type: 'MiniMaxH3ReferenceToVideo',
+        inputs: { 'ref_images.ref_image_0': ['1', 0] },
+      },
+    };
+    const h3WithExtra = addImages(h3Graph, ['b.png']);
+    expect(h3WithExtra['2'].inputs['ref_images.ref_image_1']).toEqual(['cm-image-1', 0]);
+
+    const stitchGraph = {
+      '1': { class_type: 'LoadImage', inputs: { image: 'a.png' } },
+      '2': { class_type: 'ImageStitch', inputs: { image1: ['1', 0] } },
+      '3': { class_type: 'FluxKontextImageScale', inputs: { image: ['2', 0] } },
+    };
+    const stitchWithExtra = addImages(stitchGraph, ['b.png', 'c.png']);
+    expect(stitchWithExtra['2'].inputs.image2).toEqual(['cm-image-1', 0]);
+    expect(stitchWithExtra['cm-stitch-2'].inputs).toMatchObject({
+      image1: ['2', 0],
+      image2: ['cm-image-2', 0],
+    });
+    expect(stitchWithExtra['3'].inputs.image).toEqual(['cm-stitch-2', 0]);
+
+    // Edit workflows with resolution 0 do not accept extra reference images.
+    const qwenEdit = {
+      '1': { class_type: 'LoadImage', inputs: { image: 'a.png' } },
+      '2': {
+        class_type: 'TextEncodeQwenImage21',
+        inputs: { resolution: 0, 'images.image_1': ['1', 0] },
+      },
+    };
+    expect(referenceAnchor(qwenEdit)).toBeUndefined();
+  });
+
+  it('suggests, labels, filters, and records upscale models and detects UltimateSDUpscale remake mode', () => {
+    const upscaleSource: WidgetSource = {
+      id: '2#model_name',
+      widget: 'model_name',
+      nodeType: 'UpscaleModelLoader',
+      title: 'Load Upscale Model',
+      value: 'ClearRealityV1/4x-ClearRealityV1_Soft.pth',
+      spec: [
+        'COMBO',
+        {
+          options: [
+            '4x-UltraSharp.pth',
+            'ClearRealityV1/4x-ClearRealityV1_Soft.pth',
+            'ClearRealityV1/BROKEN_NCNN/4x-ClearRealityV1-fp16.bin',
+          ],
+        },
+      ],
+      targets: ['2'],
+    };
+    const toggleSource: WidgetSource = {
+      id: '9#value',
+      widget: 'value',
+      nodeType: 'PrimitiveBoolean',
+      title: '디테일 보정',
+      customTitle: '디테일 보정',
+      value: false,
+      spec: ['BOOLEAN', {}],
+      targets: ['9'],
+    };
+    const pureUpscale: CompiledWorkflow = {
+      graph: {
+        '1': { class_type: 'LoadImage', inputs: { image: 'a.png' } },
+        '2': {
+          class_type: 'UpscaleModelLoader',
+          inputs: { model_name: 'ClearRealityV1/4x-ClearRealityV1_Soft.pth' },
+        },
+        '3': {
+          class_type: 'ImageUpscaleWithModel',
+          inputs: { upscale_model: ['2', 0], image: ['1', 0] },
+        },
+        '9': { class_type: 'PrimitiveBoolean', inputs: { value: false } },
+      },
+      sources: [toggleSource, upscaleSource],
+      media: 'image',
+    };
+    expect(suggestFields(pureUpscale)).toEqual(['2#model_name', '9#value']);
+    expect(fieldLabel(upscaleSource, 'other')).toBe('업스케일 모델');
+    expect(fieldChoices(upscaleSource, 'ClearRealityV1/4x-ClearRealityV1_Soft.pth')).toEqual([
+      '4x-UltraSharp.pth',
+      'ClearRealityV1/4x-ClearRealityV1_Soft.pth',
+    ]);
+    expect(graphRecord(pureUpscale.graph).model).toBe('ClearRealityV1/4x-ClearRealityV1_Soft.pth');
+
+    const refinedUpscale: CompiledWorkflow = {
+      graph: {
+        '1': { class_type: 'LoadImage', inputs: { image: 'a.png' } },
+        '2': { class_type: 'UNETLoader', inputs: { unet_name: 'Krea2/krea2_turbo_fp8.safetensors' } },
+        '3': {
+          class_type: 'UltimateSDUpscaleNoUpscale',
+          inputs: { upscaled_image: ['1', 0], model: ['2', 0] },
+        },
+      },
+      sources: [
+        {
+          id: '1#image',
+          widget: 'image',
+          nodeType: 'LoadImage',
+          title: 'Load Image',
+          value: 'a.png',
+          spec: [['a.png'], { image_upload: true }],
+          targets: ['1'],
+        },
+      ],
+      media: 'image',
+    };
+    expect(promptContext(refinedUpscale, {})).toMatchObject({
+      mode: 'remake',
+      photo: 'a.png',
+      model: 'Krea2/krea2_turbo_fp8.safetensors',
+    });
+  });
+
+  it('offers ComfyMUIGPUTextGenerate instruction below image without treating it as a Korean prompt', () => {
+    const imgSource: WidgetSource = {
+      id: '1#image',
+      widget: 'image',
+      nodeType: 'LoadImage',
+      title: '묘사할 이미지',
+      customTitle: '묘사할 이미지',
+      value: 'a.png',
+      spec: [['a.png'], { image_upload: true }],
+      targets: ['1'],
+    };
+    const genSource: WidgetSource = {
+      id: '3#prompt',
+      widget: 'prompt',
+      nodeType: 'ComfyMUIGPUTextGenerate',
+      title: '추가 요청',
+      customTitle: '추가 요청',
+      value: '',
+      spec: ['STRING', { multiline: true }],
+      targets: ['3'],
+    };
+    const describe: CompiledWorkflow = {
+      graph: {
+        '1': { class_type: 'LoadImage', inputs: { image: 'a.png' } },
+        '3': {
+          class_type: 'ComfyMUIGPUTextGenerate',
+          inputs: { clip_name: 'Qwen/qwen3vl_4b_fp8_scaled.safetensors', prompt: '' },
+        },
+        '4': { class_type: 'PreviewAny', inputs: { source: ['3', 0] } },
+      },
+      sources: [genSource, imgSource],
+      media: 'image',
+    };
+    expect(fieldRole(genSource, describe.graph)).toBe('other');
+    expect(suggestFields(describe)).toEqual(['1#image', '3#prompt']);
+    expect(fieldLabel(genSource, 'other')).toBe('추가 요청');
+    expect(graphRecord(describe.graph).model).toBe('Qwen/qwen3vl_4b_fp8_scaled.safetensors');
   });
 });

@@ -1,4 +1,4 @@
-import { request, cancelPrompt } from './api';
+import { ApiError, request, cancelPrompt, type Queue } from './api';
 import {
   annotatedImage,
   newId,
@@ -160,16 +160,69 @@ type AssistHistory = Record<
   }
 >;
 
+// Waits up to `ms`, waking right away when a backgrounded mobile tab returns or
+// comes back online, or rejecting immediately when explicitly cancelled.
+function waitPoll(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(new DOMException('cancelled', 'AbortError'));
+  return new Promise((resolve, reject) => {
+    const hasDoc = typeof document !== 'undefined';
+    const hasWin = typeof window !== 'undefined';
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      if (hasDoc) document.removeEventListener('visibilitychange', onWake);
+      if (hasWin) window.removeEventListener('online', onWake);
+    };
+    const done = () => {
+      cleanup();
+      resolve();
+    };
+    const onWake = () => {
+      if (!hasDoc || document.visibilityState === 'visible') done();
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(new DOMException('cancelled', 'AbortError'));
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (hasDoc) document.addEventListener('visibilitychange', onWake);
+    if (hasWin) window.addEventListener('online', onWake);
+  });
+}
+
+// Waits briefly for network/foreground resume on mobile before giving up on a request.
+function waitForResume(signal?: AbortSignal, maxMs = 15000): Promise<void> {
+  if (signal?.aborted) return Promise.reject(new DOMException('cancelled', 'AbortError'));
+  const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+  if (!offline && !hidden) return Promise.resolve();
+  return waitPoll(maxMs, signal);
+}
+
 // Runs the helper ahead of queued generations. Its own client id keeps its progress
 // events away from the app's socket, so it never shows up as a generation.
 export async function runAssist(
   base: string,
   workflow: Workflow,
-  { signal, timeout = 240000 }: { signal?: AbortSignal; timeout?: number } = {},
+  {
+    signal,
+    timeout = 240000,
+    promptId,
+    onSubmitted,
+  }: {
+    signal?: AbortSignal;
+    timeout?: number;
+    promptId?: string;
+    onSubmitted?: (id: string) => void;
+  } = {},
 ): Promise<string> {
-  const id = newId();
+  const id = promptId || newId();
+  let submitted = Boolean(promptId);
   let completed = false;
-  try {
+  let timedOut = false;
+
+  const submitAssist = async () => {
     await request(base, '/prompt', {
       method: 'POST',
       signal,
@@ -180,31 +233,87 @@ export async function runAssist(
         front: true,
       }),
     });
-    const started = Date.now();
-    while (Date.now() - started < timeout) {
-      await new Promise((resolve) => setTimeout(resolve, 800));
-      if (signal?.aborted) throw new DOMException('cancelled', 'AbortError');
-      const history = await request<AssistHistory>(base, `/history/${encodeURIComponent(id)}`, {
-        signal,
-      }).catch(() => ({}) as AssistHistory);
-      const item = history[id];
-      if (!item) continue;
-      if (item.status?.status_str === 'error') {
-        const error = item.status.messages?.find(([type]) => type === 'execution_error')?.[1];
-        throw new Error(
-          `프롬프트를 쓰지 못했어요${error?.exception_message ? `: ${String(error.exception_message).trim()}` : ''}`,
-        );
+    submitted = true;
+    onSubmitted?.(id);
+  };
+
+  const checkHistory = async (): Promise<string | null> => {
+    const history = await request<AssistHistory>(base, `/history/${encodeURIComponent(id)}`, {
+      signal,
+    }).catch(() => ({}) as AssistHistory);
+    const item = history[id];
+    if (!item) return null;
+    if (item.status?.status_str === 'error') {
+      completed = true;
+      const error = item.status.messages?.find(([type]) => type === 'execution_error')?.[1];
+      throw new Error(
+        `프롬프트를 쓰지 못했어요${error?.exception_message ? `: ${String(error.exception_message).trim()}` : ''}`,
+      );
+    }
+    if (item.status?.completed) {
+      const text = cleanAssistText(item.outputs?.['4']?.text?.[0] || '');
+      completed = true;
+      if (!text) throw new Error('프롬프트를 쓰지 못했어요. 다시 시도해 주세요');
+      return text;
+    }
+    return null;
+  };
+
+  const isQueuedOrRunning = async (): Promise<boolean | null> => {
+    try {
+      const queue = await request<Queue>(base, '/queue', { signal });
+      return (
+        queue.queue_running.some((row) => row[1] === id) ||
+        queue.queue_pending.some((row) => row[1] === id)
+      );
+    } catch {
+      return null;
+    }
+  };
+
+  try {
+    if (!submitted) {
+      try {
+        await submitAssist();
+      } catch (error) {
+        if (signal?.aborted || !(error instanceof ApiError) || error.status !== 0) throw error;
+        // Mobile browsers often drop an in-flight fetch right as the user switches apps.
+        // Wait for resume/network, check if the server already received it, else retry once.
+        await waitForResume(signal);
+        const alreadyDone = await checkHistory();
+        if (alreadyDone !== null) return alreadyDone;
+        if (await isQueuedOrRunning()) {
+          submitted = true;
+          onSubmitted?.(id);
+        } else {
+          await submitAssist();
+        }
       }
-      if (item.status?.completed) {
-        const text = cleanAssistText(item.outputs?.['4']?.text?.[0] || '');
-        if (!text) throw new Error('프롬프트를 쓰지 못했어요. 다시 시도해 주세요');
-        completed = true;
-        return text;
+    } else {
+      const alreadyDone = await checkHistory();
+      if (alreadyDone !== null) return alreadyDone;
+      if ((await isQueuedOrRunning()) === false) {
+        await submitAssist();
       }
     }
-    throw new Error('프롬프트 작성이 너무 오래 걸려요. 서버 대기열을 확인해 주세요');
+    const started = Date.now();
+    while (true) {
+      await waitPoll(800, signal);
+      if (signal?.aborted) throw new DOMException('cancelled', 'AbortError');
+      const text = await checkHistory();
+      if (text !== null) return text;
+      if (Date.now() - started >= timeout) {
+        // After mobile background suspension, check history once more after resume
+        // so a finished prompt on the server is never discarded as timed out.
+        await waitForResume(signal, 5000);
+        const finalText = await checkHistory();
+        if (finalText !== null) return finalText;
+        timedOut = true;
+        throw new Error('프롬프트 작성이 너무 오래 걸려요. 서버 대기열을 확인해 주세요');
+      }
+    }
   } finally {
-    if (!completed) {
+    if (!completed && submitted && (signal?.aborted || timedOut)) {
       try {
         await cancelPrompt(base, id);
       } catch (error) {
@@ -222,11 +331,16 @@ export async function writePrompt(
   request: AssistRequest,
   image?: ImageRef,
   signal?: AbortSignal,
+  options?: { promptId?: string; onSubmitted?: (id: string) => void },
 ) {
   const instruction = assistInstruction(request);
-  const write = (prompt: string) =>
-    runAssist(base, buildAssistWorkflow(encoder, prompt, request.mode, image), { signal });
-  let text = await write(instruction);
+  const write = (prompt: string, promptId?: string) =>
+    runAssist(base, buildAssistWorkflow(encoder, prompt, request.mode, image), {
+      signal,
+      promptId,
+      onSubmitted: options?.onSubmitted,
+    });
+  let text = await write(instruction, options?.promptId);
   if (!keepsExplicitExclusions(request.idea, text)) {
     text = await write(
       instruction +

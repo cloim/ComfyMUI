@@ -9,12 +9,15 @@ import {
   Trash2,
   Upload,
   WandSparkles,
+  X,
 } from 'lucide-react';
 import { useStudioSelector } from '../studio';
 import { imageUrl, uploadImage } from '../api';
-import { newId, randomSeed } from '../domain';
+import { newId } from '../domain';
 import { assistEncoder, NO_TEXT_ENCODER, writePrompt } from '../assist';
+import { assetFamily } from '../models';
 import {
+  addImages,
   addLoras,
   compileWorkflow,
   editable,
@@ -32,9 +35,8 @@ import {
   imageRef,
   notInstalled,
   promptContext,
+  referenceAnchor,
   reorderFields,
-  runOverrides,
-  runSeeds,
   megapixelSteps,
   sizeChoice,
   sizeFor,
@@ -43,7 +45,7 @@ import {
   specChoices,
   suggestFields,
   switchGroups,
-  workflowSettings,
+  workflowFamily,
   type CompiledWorkflow,
   type ExtraLora,
   type FieldRole,
@@ -66,13 +68,17 @@ import {
 } from './ui';
 import { DraftInput, DraftTextarea } from './DraftField';
 import { HeaderActions } from './HeaderActions';
+import { ImageViewer } from './ImageViewer';
 
 export function WorkflowRunner() {
   const {
     base,
     connected,
     info,
-    generate,
+    runWorkflow,
+    cancelWorkflowPrep,
+    workflowWriting,
+    workflowRunning,
     busy,
     notify,
     textEncoder,
@@ -87,7 +93,10 @@ export function WorkflowRunner() {
     base: s.connection.base,
     connected: s.connectionState === 'connected',
     info: s.info,
-    generate: s.generate,
+    runWorkflow: s.runWorkflow,
+    cancelWorkflowPrep: s.cancelWorkflowPrep,
+    workflowWriting: s.workflowWriting,
+    workflowRunning: s.workflowRunning,
     busy: s.busy,
     notify: s.notify,
     textEncoder: s.textEncoder,
@@ -99,7 +108,12 @@ export function WorkflowRunner() {
     pendingImage: s.workflowImage,
     setPendingImage: s.setWorkflowImage,
   }));
+  // Tracks the workflow list along with whether it is fresh for the current `path`.
+  // Another tab/device can select a newly added workflow via shared DB state before this
+  // tab refreshes its list; re-fetching once before clearing prevents stale tabs from
+  // wiping out the shared selection.
   const [list, setList] = useState<WorkflowEntry[] | null>(null);
+  const [verifiedMissing, setVerifiedMissing] = useState('');
   const [listError, setListError] = useState('');
   const [document, setDocument] = useState<{ path: string; data: unknown } | null>(null);
   const [documentError, setDocumentError] = useState('');
@@ -107,17 +121,28 @@ export function WorkflowRunner() {
   const [editing, setEditing] = useState(false);
   const [countText, setCountText] = useState('1');
   const [uploading, setUploading] = useState('');
-  const [running, setRunning] = useState(false);
-  const [writing, setWriting] = useState('');
+  const [previewWriting, setPreviewWriting] = useState('');
   const writeAbort = useRef<AbortController | null>(null);
+  const writing = previewWriting || workflowWriting;
+  const running = workflowRunning;
   const encoder = assistEncoder(info, textEncoder);
+  const pathRef = useRef(path);
+  pathRef.current = path;
 
   useEffect(() => {
     if (!connected) return;
     const controller = new AbortController();
     setListError('');
+    const seenAtStart = pathRef.current;
     listWorkflows(base, controller.signal)
-      .then(setList)
+      .then((entries) => {
+        setList(entries);
+        if (seenAtStart && !entries.some((e) => e.path === seenAtStart)) {
+          setVerifiedMissing(seenAtStart);
+        } else {
+          setVerifiedMissing('');
+        }
+      })
       .catch((error) => {
         if (!controller.signal.aborted) setListError((error as Error).message);
       });
@@ -125,13 +150,28 @@ export function WorkflowRunner() {
   }, [base, connected, revision]);
 
   // A workflow is read only once the list shows it, so a deleted or renamed one is not
-  // requested; the choice of one the server no longer has is cleared.
+  // requested. If a newly selected path is not in our cached list, refresh the list once
+  // from ComfyUI before deciding it is missing (another tab may have picked a new file).
   const listed = Boolean(path && list?.some((e) => e.path === path));
   useEffect(() => {
-    if (!list || !path || listed) return;
-    setPath('');
-    notify(`서버에 없는 워크플로라 선택을 해제했어요: ${path.replace(/\.json$/i, '')}`);
-  }, [list, path, listed]);
+    if (!connected || !list || !path || listed) return;
+    if (verifiedMissing === path) {
+      setVerifiedMissing('');
+      setPath('');
+      notify(`서버에 없는 워크플로라 선택을 해제했어요: ${path.replace(/\.json$/i, '')}`);
+      return;
+    }
+    const controller = new AbortController();
+    listWorkflows(base, controller.signal)
+      .then((entries) => {
+        setList(entries);
+        if (!entries.some((e) => e.path === path)) setVerifiedMissing(path);
+      })
+      .catch(() => {
+        /* Keep the current selection on transient list refresh errors. */
+      });
+    return () => controller.abort();
+  }, [base, connected, list, path, listed, verifiedMissing]);
 
   useEffect(() => {
     if (!connected || !listed) return setDocument(null);
@@ -172,14 +212,25 @@ export function WorkflowRunner() {
     Object.hasOwn(inputs.values, s.id) ? inputs.values[s.id] : s.value;
   // Extra LoRAs need a LoRA in the workflow to follow; while it is switched off they rest.
   const anchor = compiled ? loraAnchor(compiled.graph) : undefined;
-  const loraChoices =
+  const rawLoraChoices =
     anchor && info
       ? specChoices(info[compiled!.graph[anchor].class_type]?.input.required?.lora_name).filter(
           (c): c is string => typeof c === 'string',
         )
       : [];
+  const family = compiled ? workflowFamily(compiled.graph, familyAssignments) : null;
+  const loraChoices = (() => {
+    if (!family) return rawLoraChoices;
+    const matching = rawLoraChoices.filter(
+      (c) => assetFamily('lora', c, familyAssignments) === family,
+    );
+    return matching.length > 0 ? matching : rawLoraChoices;
+  })();
   const extraLoras = anchor ? inputs.loras || [] : [];
   const setLoras = (loras: ExtraLora[]) => update((current) => ({ ...current, loras }));
+  const refAnchor = compiled ? referenceAnchor(compiled.graph) : undefined;
+  const extraImages = refAnchor ? inputs.images || [] : [];
+  const setImages = (images: string[]) => update((current) => ({ ...current, images }));
   // Each shown on/off field with the fields that show only while it is on. A field under
   // several switches belongs to the innermost one.
   const groups = useMemo(
@@ -217,6 +268,12 @@ export function WorkflowRunner() {
     );
   }
   const inCard = new Set([...loraCards.values()].flat());
+  // Un-owned negative prompts tuck inside the prompt card, collapsed by default.
+  const promptId = fields.find((id) => roles.get(id) === 'prompt' && !owner.has(id));
+  const negativeIds = promptId
+    ? fields.filter((id) => roles.get(id) === 'negative' && !owner.has(id))
+    : [];
+  for (const id of negativeIds) inCard.add(id);
   // A width and height pair shows as one size, set by ratio and pixel count, at the place of
   // whichever of the two comes first.
   const pairs = useMemo(() => sizePairs(compiled?.sources || []), [compiled]);
@@ -227,11 +284,38 @@ export function WorkflowRunner() {
     sizeCards.set(first, [width, height]);
     inCard.add(first === width ? height : width);
   }
-  const sizeLabel = (width: string) =>
-    (fields.includes(width)
-      ? labels[fields.indexOf(width)]
-      : fieldLabel(sources.get(width)!, 'size')
-    ).replace('너비', '크기');
+  const sizeLabel = (primary: string) =>
+    (fields.includes(primary)
+      ? labels[fields.indexOf(primary)]
+      : fieldLabel(sources.get(primary)!, 'size')
+    ).replace(/너비|비율/, '크기');
+  const isRatioPair = (firstId: string) => /^aspect_ratio(_\d+)?$/.test(sources.get(firstId)!.widget);
+  const ratioValueOf = (id: string) => {
+    const raw = valueOf(sources.get(id)!);
+    return typeof raw === 'string' ? raw : String(sources.get(id)!.value ?? '');
+  };
+  const ratioOptionsOf = (id: string) => {
+    const choices = specChoices(sources.get(id)!.spec).filter(
+      (c): c is string => typeof c === 'string',
+    );
+    return choices.length > 0 ? choices : sizeRatios;
+  };
+  const megapixelOptionsOf = (id: string) => {
+    const source = sources.get(id)!;
+    const choices = specChoices(source.spec)
+      .map((c) => Number(c))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    if (choices.length > 0) return choices;
+    const opts = source.spec?.[1];
+    const min = typeof opts?.min === 'number' ? opts.min : 0;
+    const max = typeof opts?.max === 'number' ? opts.max : Infinity;
+    return megapixelSteps.filter((step) => step >= min && step <= max);
+  };
+  const previewSize = (choice: SizeChoice) => {
+    if (!(choice.megapixels > 0)) return undefined;
+    const made = sizeFor(choice);
+    return Number.isFinite(made.width) && Number.isFinite(made.height) ? made : undefined;
+  };
   const pixels = (id: string) => {
     const value = Number(valueOf(sources.get(id)!));
     return Number.isFinite(value) && value > 0 ? value : Number(sources.get(id)!.value);
@@ -282,6 +366,19 @@ export function WorkflowRunner() {
       choices={loraChoices}
       used={[compiled!.graph[anchor].inputs.lora_name as string]}
       onChange={setLoras}
+    />
+  );
+  const refImageField = refAnchor
+    ? fields.find((id) => !inCard.has(id) && id.startsWith(`${refAnchor.loadId}#`))
+    : undefined;
+  const imageBlock = refAnchor && (
+    <ExtraImages
+      key="extra-images"
+      base={base}
+      images={extraImages}
+      uploading={uploading}
+      onChange={setImages}
+      onUpload={(index, file) => void uploadExtraImage(index, file)}
     />
   );
 
@@ -366,9 +463,12 @@ export function WorkflowRunner() {
     const written: Record<string, string> = {};
     try {
       for (const id of ids) {
-        setWriting(id);
+        setPreviewWriting(id);
         const context = promptContext(
-          { ...compiled, graph: addLoras(compiled.graph, extraLoras) },
+          {
+            ...compiled,
+            graph: addImages(addLoras(compiled.graph, extraLoras), extraImages),
+          },
           inputs.values,
         );
         const text = await writePrompt(
@@ -394,7 +494,7 @@ export function WorkflowRunner() {
       return written;
     } finally {
       writeAbort.current = null;
-      setWriting('');
+      setPreviewWriting('');
     }
   }
   async function preview(id: string) {
@@ -420,6 +520,23 @@ export function WorkflowRunner() {
       setUploading('');
     }
   }
+  async function uploadExtraImage(index: number, file: File | undefined) {
+    if (!file) return;
+    const key = `extra-image-${index}`;
+    setUploading(key);
+    try {
+      const image = await uploadImage(base, file, 'workflow', newId());
+      const name = image.subfolder ? `${image.subfolder}/${image.filename}` : image.filename;
+      update((current) => ({
+        ...current,
+        images: (current.images || []).map((item, i) => (i === index ? name : item)),
+      }));
+    } catch (error) {
+      notify((error as Error).message);
+    } finally {
+      setUploading('');
+    }
+  }
 
   async function run() {
     if (!compiled || !loaded || !info) return;
@@ -437,49 +554,32 @@ export function WorkflowRunner() {
           .map((s) => fieldLabel(s, roles.get(s.id)!))
           .join(', ')}. 입력 항목 편집에서 설치된 항목으로 바꿔 주세요`,
       );
-    const absent = extraLoras.filter((l) => !loraChoices.includes(l.name));
+    const absent = extraLoras.filter((l) => !rawLoraChoices.includes(l.name));
     if (absent.length)
       return notify(`서버에 없는 LoRA가 있어요: ${absent.map((l) => l.name).join(', ')}`);
-    setRunning(true);
-    try {
-      // Requests are written once, then every run of the batch uses the same prompts.
-      const values = { ...inputs.values, ...(await writePrompts(stale(fields))) };
-      const prompts = fields.filter((id) => roles.get(id) === 'prompt');
-      const prompt = prompts
-        .map((id) => values[id] ?? sources.get(id)!.value)
-        .find((value): value is string => typeof value === 'string' && Boolean(value.trim()));
-      const intent = prompts
-        .filter(korean)
-        .map(intentOf)
-        .find((text) => text.trim());
-      const intents = Object.fromEntries(
-        prompts.filter(korean).flatMap((id) => (intentOf(id).trim() ? [[id, intentOf(id)]] : [])),
-      );
-      for (let i = 0; i < count; i++) {
-        const overrides = runOverrides(compiled.sources, fields, values, inputs.random, randomSeed);
-        const { graph, sources } = compileWorkflow(loaded.data, info, overrides);
-        const seeds = runSeeds(sources, overrides);
-        const ok = await generate(
-          workflowSettings(
-            addLoras(graph, extraLoras),
-            path,
-            {
-              values: Object.fromEntries(Object.entries(values).filter(([id]) => !(id in seeds))),
-              seeds,
-              ...(extraLoras.length > 0 && { loras: extraLoras }),
-              ...(Object.keys(intents).length > 0 && { intents }),
-            },
-            prompt || '',
-            intent,
-          ),
-        );
-        if (!ok) break;
-      }
-    } catch (error) {
-      if ((error as Error).name !== 'AbortError') notify((error as Error).message);
-    } finally {
-      setRunning(false);
-    }
+    const emptyImage = fields.find(
+      (id) => roles.get(id) === 'image' && !String(valueOf(sources.get(id)!) ?? '').trim(),
+    );
+    if (emptyImage) return notify(`${labels[fields.indexOf(emptyImage)]}를 선택해 주세요`);
+    if (extraImages.some((img) => !img))
+      return notify('추가한 참조 이미지를 선택해 주세요');
+    await runWorkflow(
+      {
+        base,
+        path,
+        count,
+        fields,
+        staleIds: stale(fields),
+        values: { ...inputs.values },
+        random: { ...inputs.random },
+        intents: { ...(inputs.intents || {}) },
+        direct: { ...(inputs.direct || {}) },
+        loras: extraLoras,
+        images: extraImages,
+        encoder,
+      },
+      loaded.data,
+    );
   }
 
   // Each input sits on its own card. An on/off field and the fields it brings share one card;
@@ -492,20 +592,38 @@ export function WorkflowRunner() {
     const both = strengths.length > 1;
     const isLoraCard = loraCards.has(id) && typeof valueOf(source) === 'string';
     const pair = sizeCards.get(id);
+    const ratioPair = pair ? isRatioPair(pair[0]) : false;
+    const ratioChoice: SizeChoice | undefined =
+      pair && ratioPair
+        ? { ratio: ratioValueOf(pair[0]), megapixels: pixels(pair[1]) }
+        : undefined;
     const field = pair ? (
       <SizeField
         key={id}
         label={sizeLabel(pair[0])}
-        choice={choiceOf(...pair)}
-        size={{ width: pixels(pair[0]), height: pixels(pair[1]) }}
-        onChange={(choice) => setSize(...pair, choice)}
+        choice={ratioChoice ?? choiceOf(...pair)}
+        size={
+          ratioChoice
+            ? previewSize(ratioChoice)
+            : { width: pixels(pair[0]), height: pixels(pair[1]) }
+        }
+        ratios={ratioPair ? ratioOptionsOf(pair[0]) : sizeRatios}
+        steps={ratioPair ? megapixelOptionsOf(pair[1]) : megapixelSteps}
+        onChange={(choice) =>
+          ratioPair
+            ? update((current) => ({
+                ...current,
+                values: { ...current.values, [pair[0]]: choice.ratio, [pair[1]]: choice.megapixels },
+              }))
+            : setSize(...pair, choice)
+        }
       />
     ) : isLoraCard ? (
       <LoraCard
         key={id}
         label={cardLabel(id)}
         name={valueOf(source) as string}
-        choices={fieldChoices(source, valueOf(source), familyAssignments)}
+        choices={fieldChoices(source, valueOf(source), familyAssignments, compiled?.graph)}
         onName={(name) => setValue(id, name)}
         strengths={strengths.map((x) => ({
           label: `${cardLabel(id)} ${both ? (/clip/.test(x) ? 'CLIP 강도' : '모델 강도') : '강도'}`,
@@ -552,7 +670,7 @@ export function WorkflowRunner() {
         role={roles.get(id)!}
         label={labels[index]}
         value={valueOf(source)}
-        choices={fieldChoices(source, valueOf(source), familyAssignments)}
+        choices={fieldChoices(source, valueOf(source), familyAssignments, compiled?.graph)}
         random={inputs.random[id] ?? source.control === 'randomize'}
         base={base}
         uploading={uploading === id}
@@ -567,13 +685,27 @@ export function WorkflowRunner() {
       />
     );
     const lora = id === loraField ? loraBlock : null;
+    const extraRef = id === refImageField ? imageBlock : null;
+    const negatives =
+      id === promptId
+        ? negativeIds.map((negId) => (
+            <NegativeField
+              key={negId}
+              label={labels[fields.indexOf(negId)]}
+              value={String(valueOf(sources.get(negId)!) ?? '')}
+              onChange={(text) => setValue(negId, text)}
+            />
+          ))
+        : null;
     if (!groups.has(id)) {
-      if (nested || isLoraCard) return [field, lora];
+      if (nested || isLoraCard) return [field, negatives, lora, extraRef];
       return [
         <div key={`card-${id}`} className="input-card">
           {field}
+          {negatives}
         </div>,
         lora,
+        extraRef,
       ];
     }
     return (
@@ -584,9 +716,11 @@ export function WorkflowRunner() {
         className="input-card gap-3.5"
       >
         {field}
+        {negatives}
         {lora}
         {fields.filter((x) => owner.get(x) === id).map((x) => renderItem(x, true))}
         {loraGroup === id && loraBlock}
+        {extraRef}
       </div>
     );
   }
@@ -676,6 +810,7 @@ export function WorkflowRunner() {
             )}
             {fields.filter((id) => !owner.has(id)).map((id) => renderItem(id))}
             {!loraPlaced && loraBlock}
+            {!refImageField && imageBlock}
             {!anchor && Boolean(inputs.loras?.length) && (
               <p role="status" className="px-1 text-2xs leading-relaxed text-muted">
                 추가한 LoRA {inputs.loras!.length}개는 워크플로의 LoRA 노드가 실행될 때만 이어서
@@ -684,20 +819,21 @@ export function WorkflowRunner() {
             )}
           </div>
           {/* Count and 만들기 sit in the top bar; what the run is doing shows here. */}
-          {(writing || compiled.media === 'video') && (
+          {writing && (
             <div className="mt-3 flex items-center gap-2 px-1">
               <p aria-live="polite" className="min-w-0 flex-1 text-2xs leading-relaxed text-muted">
-                {writing ? '프롬프트를 쓰고 있어요' : '영상을 만드는 워크플로예요'}
+                프롬프트를 쓰고 있어요
               </p>
-              {writing && (
-                <button
-                  type="button"
-                  className="btn-secondary shrink-0"
-                  onClick={() => writeAbort.current?.abort()}
-                >
-                  준비 취소
-                </button>
-              )}
+              <button
+                type="button"
+                className="btn-secondary shrink-0"
+                onClick={() => {
+                  writeAbort.current?.abort();
+                  cancelWorkflowPrep();
+                }}
+              >
+                준비 취소
+              </button>
             </div>
           )}
         </Section>
@@ -817,32 +953,40 @@ function LoraCard({
   );
 }
 
-// A width and height pair set by aspect ratio and pixel count, with the size it makes.
+// A size pair set by aspect ratio and pixel count, with the pixel size it makes.
 function SizeField({
   label,
   choice,
   size,
+  ratios = sizeRatios,
+  steps = megapixelSteps,
   onChange,
 }: {
   label: string;
   choice: SizeChoice;
-  size: { width: number; height: number };
+  size?: { width: number; height: number };
+  ratios?: string[];
+  steps?: number[];
   onChange: (choice: SizeChoice) => void;
 }) {
-  const steps = megapixelSteps.includes(choice.megapixels)
-    ? megapixelSteps
-    : [...megapixelSteps, choice.megapixels].sort((a, b) => a - b);
+  const ratioOptions = ratios.includes(choice.ratio) ? ratios : [choice.ratio, ...ratios];
+  const stepOptions = steps.includes(choice.megapixels)
+    ? steps
+    : [...steps, choice.megapixels].sort((a, b) => a - b);
   const shape = (ratio: string) => {
+    if (!/^\d+(?:\.\d+)?:\d+(?:\.\d+)?$/.test(ratio)) return '';
     const [a, b] = ratio.split(':').map(Number);
-    return a > b ? '가로' : a < b ? '세로' : '정사각';
+    return a > b ? ' 가로' : a < b ? ' 세로' : ' 정사각';
   };
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div className="flex min-h-4 items-center justify-between gap-2">
         <span className="text-xs font-semibold text-ink/80">{label}</span>
-        <span className="font-mono text-2xs text-muted" aria-label={`${label} 픽셀`}>
-          {size.width} × {size.height}
-        </span>
+        {size && (
+          <span className="font-mono text-2xs text-muted" aria-label={`${label} 픽셀`}>
+            {size.width} × {size.height}
+          </span>
+        )}
       </div>
       <div className="grid min-w-0 grid-cols-2 gap-2">
         <SelectControl
@@ -850,9 +994,10 @@ function SizeField({
           value={choice.ratio}
           onChange={(e) => onChange({ ...choice, ratio: e.target.value })}
         >
-          {sizeRatios.map((ratio) => (
+          {ratioOptions.map((ratio) => (
             <option key={ratio} value={ratio}>
-              {ratio} {shape(ratio)}
+              {ratio}
+              {shape(ratio)}
             </option>
           ))}
         </SelectControl>
@@ -861,7 +1006,7 @@ function SizeField({
           value={String(choice.megapixels)}
           onChange={(e) => onChange({ ...choice, megapixels: Number(e.target.value) })}
         >
-          {steps.map((step) => (
+          {stepOptions.map((step) => (
             <option key={step} value={String(step)}>
               {step} MP
             </option>
@@ -895,12 +1040,13 @@ function ExtraLoras({
     <div className="flex min-w-0 flex-col gap-2">
       {loras.map((lora, index) => {
         const label = `추가 LoRA ${index + 1}`;
+        const options = choices.includes(lora.name) ? choices : [lora.name, ...choices];
         return (
           <LoraCard
             key={index}
             label={label}
             name={lora.name}
-            choices={choices}
+            choices={options}
             onName={(name) => change(index, { name })}
             strengths={[
               {
@@ -923,6 +1069,165 @@ function ExtraLoras({
         LoRA 추가
       </button>
     </div>
+  );
+}
+
+// Reference images added after the workflow's first reference image.
+function ExtraImages({
+  base,
+  images,
+  uploading,
+  onChange,
+  onUpload,
+}: {
+  base: string;
+  images: string[];
+  uploading: string;
+  onChange: (images: string[]) => void;
+  onUpload: (index: number, file: File | undefined) => void;
+}) {
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      {images.map((image, index) => {
+        const label = `추가 참조 이미지 ${index + 1}`;
+        return (
+          <div key={index} className="input-card gap-2.5">
+            <div className="flex min-h-4 items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-ink/80">{label}</span>
+              <IconButton
+                icon={Trash2}
+                label={`${label} 제거`}
+                onClick={() => onChange(images.filter((_, i) => i !== index))}
+              />
+            </div>
+            <ImagePicker
+              base={base}
+              label={label}
+              value={image}
+              uploading={uploading === `extra-image-${index}`}
+              onUpload={(file) => onUpload(index, file)}
+              onClear={() => onChange(images.map((item, i) => (i === index ? '' : item)))}
+            />
+          </div>
+        );
+      })}
+      <button
+        type="button"
+        className="btn-secondary flex items-center gap-1.5 self-start"
+        disabled={images.length >= 10}
+        onClick={() => onChange([...images, ''])}
+      >
+        <Plus size={14} aria-hidden="true" />
+        참조 이미지 추가
+      </button>
+    </div>
+  );
+}
+
+function ImagePicker({
+  base,
+  label,
+  value,
+  uploading,
+  onUpload,
+  onClear,
+}: {
+  base: string;
+  label: string;
+  value: string;
+  uploading: boolean;
+  onUpload: (file: File | undefined) => void;
+  onClear?: () => void;
+}) {
+  const [viewerOpen, setViewerOpen] = useState(false);
+  const src = value ? imageUrl(base, imageRef(value)) : '';
+  return (
+    <div className="flex min-w-0 items-center gap-2.5 rounded-lg bg-paper p-2.5">
+      {value ? (
+        <div className="relative h-14 w-14 shrink-0">
+          <button
+            type="button"
+            aria-label={`${label} 크게 보기`}
+            onClick={() => setViewerOpen(true)}
+            className="block h-14 w-14 cursor-zoom-in overflow-hidden rounded-md bg-stone focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink"
+          >
+            <img src={src} alt={label} className="h-14 w-14 object-cover" />
+          </button>
+          {onClear && (
+            <button
+              type="button"
+              aria-label={`${label} 사진 제거`}
+              title="이미지 제거"
+              disabled={uploading}
+              onClick={() => {
+                setViewerOpen(false);
+                onClear();
+              }}
+              className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full border border-white bg-ink text-white shadow-sm transition-colors hover:bg-red-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink disabled:opacity-50"
+            >
+              <X size={11} strokeWidth={2.5} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      ) : (
+        <span className="h-14 w-14 shrink-0 rounded-md bg-stone" />
+      )}
+      <span className="min-w-0 flex-1 truncate text-xs" title={value}>
+        {value || '선택한 사진이 없어요'}
+      </span>
+      <label
+        className={`btn-secondary flex shrink-0 cursor-pointer items-center gap-1.5 ${uploading ? 'opacity-60' : ''}`}
+      >
+        {uploading ? <Spinner /> : <Upload size={14} />}
+        {value ? '사진 바꾸기' : '사진 고르기'}
+        <input
+          type="file"
+          aria-label={`${label} 선택`}
+          accept="image/jpeg,image/png,image/webp"
+          className="sr-only"
+          disabled={uploading}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            onUpload(file);
+          }}
+        />
+      </label>
+      {src && (
+        <ImageViewer src={src} alt={label} open={viewerOpen} onClose={() => setViewerOpen(false)} />
+      )}
+    </div>
+  );
+}
+
+// Negative prompt tucked inside the prompt card, collapsed by default.
+function NegativeField({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details
+      open={open}
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+      className="rounded-lg bg-paper px-2.5 py-2 text-xs"
+    >
+      <summary className="flex min-h-7 cursor-pointer list-none items-center justify-between gap-2 font-medium">
+        {label}
+        <ChevronDown size={14} className={open ? 'rotate-180' : ''} aria-hidden="true" />
+      </summary>
+      <DraftTextarea
+        aria-label={label}
+        className="field mt-1.5 min-h-16 resize-y text-xs leading-relaxed"
+        value={value}
+        onValueChange={onChange}
+      />
+    </details>
   );
 }
 
@@ -973,38 +1278,14 @@ function WorkflowField({
   if (role === 'image' && typeof value === 'string')
     return (
       <Field label={label}>
-        <div className="flex min-w-0 items-center gap-2.5 rounded-lg bg-paper p-2.5">
-          {value ? (
-            <img
-              src={imageUrl(base, imageRef(value))}
-              alt={label}
-              className="h-14 w-14 shrink-0 rounded-md bg-stone object-cover"
-            />
-          ) : (
-            <span className="h-14 w-14 shrink-0 rounded-md bg-stone" />
-          )}
-          <span className="min-w-0 flex-1 truncate text-xs" title={value}>
-            {value || '선택한 사진이 없어요'}
-          </span>
-          <label
-            className={`btn-secondary flex shrink-0 cursor-pointer items-center gap-1.5 ${uploading ? 'opacity-60' : ''}`}
-          >
-            {uploading ? <Spinner /> : <Upload size={14} />}
-            사진 바꾸기
-            <input
-              type="file"
-              aria-label={`${label} 선택`}
-              accept="image/jpeg,image/png,image/webp"
-              className="sr-only"
-              disabled={uploading}
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                e.target.value = '';
-                onUpload(file);
-              }}
-            />
-          </label>
-        </div>
+        <ImagePicker
+          base={base}
+          label={label}
+          value={value}
+          uploading={uploading}
+          onUpload={onUpload}
+          onClear={() => onChange('')}
+        />
       </Field>
     );
   if (typeof value === 'boolean')
@@ -1234,13 +1515,13 @@ function FieldEditor({
   const reorder = (list: string[]) => onReorder(expand(list));
   const labelOf = (id: string) => {
     const label = labels[fields.indexOf(id)] || id;
-    return partner.has(id) ? label.replace(/너비|높이/, '크기') : label;
+    return partner.has(id) ? label.replace(/너비|높이|비율|메가픽셀/, '크기') : label;
   };
   const detailOf = (id: string) => {
     const source = byId.get(id)!;
     const other = partner.has(id) && byId.get(partner.get(id)!);
     return other
-      ? `${source.title} · ${[source.widget, other.widget].sort().reverse().join(' · ')}`
+      ? `${source.title} · ${(pairs.has(id) ? [source.widget, other.widget] : [other.widget, source.widget]).join(' · ')}`
       : `${source.title} · ${source.widget}`;
   };
   const move = (index: number, by: number) => {
@@ -1341,12 +1622,16 @@ function FieldEditor({
                     <span className="min-w-0 flex-1">
                       <span className="block truncate font-medium">
                         {height
-                          ? fieldLabel(source, role).replace('너비', '크기')
+                          ? fieldLabel(source, role).replace(/너비|비율/, '크기')
                           : fieldLabel(source, role)}
                       </span>
                       <span className="block truncate text-2xs text-muted">
                         {height
-                          ? `${source.widget} · ${byId.get(height)!.widget} · ${source.value} × ${byId.get(height)!.value}`
+                          ? `${source.widget} · ${byId.get(height)!.widget} · ${
+                              /^aspect_ratio(_\d+)?$/.test(source.widget)
+                                ? `${source.value} · ${byId.get(height)!.value} MP`
+                                : `${source.value} × ${byId.get(height)!.value}`
+                            }`
                           : `${source.widget} · ${String(source.value).slice(0, 60) || '(비어 있음)'}`}
                       </span>
                     </span>

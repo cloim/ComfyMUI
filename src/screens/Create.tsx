@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Trash2, ListOrdered } from 'lucide-react';
 import { useStudio, useStudioSelector } from '../studio';
 import type { Job } from '../domain';
+import { selectPreviewJob } from '../preview';
 import { Modal, IconButton } from '../components/ui';
 import { Result } from '../components/Result';
 import { WorkflowRunner } from '../components/WorkflowRunner';
@@ -33,17 +34,19 @@ function thisVisit(job: Job) {
 function PreviewPanel() {
   const jobs = useStudioSelector((state) => state.jobs);
   const visit = jobs.filter(thisVisit);
-  const latest = visit[0];
+  const current = selectPreviewJob(visit);
   const lastComplete = visit.find(
-    (j) => j.status === 'complete' && (j.video ? Boolean(j.videos?.length) : j.images.length > 0),
+    (j) =>
+      j.status === 'complete' &&
+      (j.video ? Boolean(j.videos?.length) : j.images.length > 0 || Boolean(j.text)),
   );
   return (
     <div className="flex flex-col gap-2.5 rounded-xl border border-line bg-white p-3.5 sm:p-4">
       <Result
-        key={latest?.id || 'sample'}
-        job={latest}
+        key={current?.id || 'sample'}
+        job={current}
         fallback={lastComplete}
-        video={Boolean(latest?.video)}
+        video={Boolean(current?.video)}
       />
     </div>
   );

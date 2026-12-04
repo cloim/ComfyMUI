@@ -1,4 +1,5 @@
 import type { ImageRef, Job, ObjectInfo, Workflow } from './domain';
+import { cleanAssistText } from './assist';
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -130,7 +131,10 @@ export const submit = (
     }),
   });
 export type HistoryItem = {
-  outputs: Record<string, { images?: ImageRef[]; videos?: ImageRef[]; gifs?: ImageRef[] }>;
+  outputs: Record<
+    string,
+    { images?: ImageRef[]; videos?: ImageRef[]; gifs?: ImageRef[]; text?: string[] }
+  >;
   status?: {
     completed: boolean;
     status_str: string;
@@ -165,12 +169,25 @@ export function completedJobPatch(item: HistoryItem, video?: true): Partial<Job>
       ...(video ? { videos: files } : { images: files }),
     };
   }
+  const texts = Object.values(item.outputs || {})
+    .flatMap((node) => node.text || [])
+    .filter((t): t is string => typeof t === 'string')
+    .map(cleanAssistText)
+    .filter(Boolean);
+  if (texts.length) {
+    return {
+      status: 'complete',
+      progress: 100,
+      error: undefined,
+      text: texts.join('\n\n'),
+    };
+  }
   if (item.status?.completed) {
     return {
       status: 'error',
       error: video
         ? '생성은 끝났지만 MP4 파일이 없습니다. SaveVideo 출력을 확인해 주세요'
-        : '생성은 끝났지만 이미지 출력이 없습니다. SaveImage 출력을 확인해 주세요',
+        : '생성은 끝났지만 출력 결과가 없습니다. 출력 노드를 확인해 주세요',
     };
   }
 }

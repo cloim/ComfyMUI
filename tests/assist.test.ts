@@ -201,4 +201,50 @@ describe('running the prompt helper', () => {
     expect(await done).toBe('프롬프트를 쓰지 못했어요: out of memory');
     vi.useRealTimers();
   });
+
+  it('resumes an existing promptId from history without re-submitting', async () => {
+    const urls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        urls.push(url);
+        return Response.json({
+          'saved-id': {
+            status: { completed: true },
+            outputs: { 4: { text: ['Resumed English prompt.'] } },
+          },
+        });
+      }),
+    );
+    const text = await runAssist('/comfy', {}, { promptId: 'saved-id' });
+    expect(text).toBe('Resumed English prompt.');
+    expect(urls).toEqual(['/comfy/history/saved-id']);
+  });
+
+  it('cancels the server prompt on explicit abort', async () => {
+    vi.useFakeTimers();
+    const calls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push(`${init?.method || 'GET'} ${url}`);
+        if (url.endsWith('/prompt')) return Response.json({ prompt_id: 'x' });
+        if (url.endsWith('/cancel')) return Response.json({ cancelled: true });
+        return Response.json({});
+      }),
+    );
+    const controller = new AbortController();
+    const submittedIds: string[] = [];
+    const pending = runAssist('/comfy', {}, {
+      signal: controller.signal,
+      onSubmitted: (id) => submittedIds.push(id),
+    }).catch((e) => e.name);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(submittedIds).toHaveLength(1);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await pending).toBe('AbortError');
+    expect(calls.some((c) => c.includes('/cancel'))).toBe(true);
+    vi.useRealTimers();
+  });
 });

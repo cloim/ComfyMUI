@@ -94,6 +94,49 @@ test('서버에서 지운 워크플로는 불러오지 않고 선택을 해제�
   expect(requested).toEqual([]);
 });
 
+test('다른 기기에서 새 워크플로를 고르면 목록을 다시 확인해 선택을 유지한다', async ({
+  page,
+  request,
+}) => {
+  let added = false;
+  await page.route('**/userdata?dir=workflows*', async (route) => {
+    const response = await route.fetch();
+    const entries = (await response.json()) as { path: string }[];
+    if (!added) {
+      await route.fulfill({
+        response,
+        json: entries.filter((e) => e.path !== 'Mock/Upscale.json'),
+      });
+      return;
+    }
+    await route.fulfill({ response, json: entries });
+  });
+  await page.reload();
+  await expect(workflow(page)).toBeEnabled();
+  await expect(workflow(page).locator('option[value="Mock/Upscale.json"]')).toHaveCount(0);
+
+  // Another tab/device refreshes, sees the new workflow, and selects it via shared state.
+  added = true;
+  const state = (await (await request.get('/api/state')).json()) as {
+    entries?: Record<string, { revision?: number }>;
+  };
+  const rev = state.entries?.['cm-workflow-path']?.revision ?? 0;
+  expect(
+    (
+      await request.post('/api/state', {
+        data: {
+          values: { 'cm-workflow-path': 'Mock/Upscale.json' },
+          revisions: { 'cm-workflow-path': rev },
+        },
+      })
+    ).ok(),
+  ).toBe(true);
+
+  await expect(workflow(page)).toHaveValue('Mock/Upscale.json', { timeout: 10000 });
+  await expect(page.getByRole('button', { name: '입력 이미지 사진 제거' })).toBeVisible();
+  await expect(page.getByText(/서버에 없는 워크플로라 선택을 해제했어요/)).toHaveCount(0);
+});
+
 test('결과에서 변형을 만들고 Seed나 입력을 되돌리며 결과 이미지를 다른 워크플로에 넣는다', async ({
   page,
 }) => {
@@ -351,4 +394,34 @@ test('서버에 없는 모델과 노드를 실행 전에 알려 준다', async (
     page.getByText('이 워크플로는 실행할 수 없어요. Fancy: 설치되지 않은 노드예요 (FancyUpscaler)'),
   ).toBeVisible();
   await expect(run(page)).toHaveCount(0);
+});
+
+test('첨부된 입력 이미지를 눌러 모달로 크게 보고 썸네일 우상단 제거 배지로 지울 수 있다', async ({
+  page,
+}) => {
+  await workflow(page).selectOption({ label: 'Upscale' });
+  const zoom = page.getByRole('button', { name: '입력 이미지 크게 보기' });
+  const remove = page.getByRole('button', { name: '입력 이미지 사진 제거' });
+  await expect(zoom).toBeVisible();
+  await expect(remove).toBeVisible();
+  const { auditDom } = await loadUiAudit();
+  for (const width of [325, 390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    const audit = (await page.evaluate(auditDom)) as { findings: { severity: string }[] };
+    expect(audit.findings.filter(({ severity }) => severity === 'error')).toEqual([]);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  await zoom.click();
+  const viewer = page.getByRole('dialog', { name: '이미지 전체 화면 뷰어' });
+  await expect(viewer).toBeVisible();
+  await viewer.getByRole('button', { name: '닫기' }).click();
+  await expect(viewer).toHaveCount(0);
+
+  await remove.click();
+  await expect(remove).toHaveCount(0);
+  await expect(zoom).toHaveCount(0);
+  await expect(page.getByText('선택한 사진이 없어요')).toBeVisible();
+  await run(page).click();
+  await expect(page.getByText('입력 이미지를 선택해 주세요')).toBeVisible();
 });

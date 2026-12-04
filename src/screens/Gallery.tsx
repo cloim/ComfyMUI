@@ -95,7 +95,15 @@ export default function Gallery() {
     const active = localJobs.filter(
       (j) => ['submitting', 'queued', 'running'].includes(j.status) && !written(j),
     );
-    return [...active, ...fileJobs];
+    // Text-only workflows (such as 이미지 묘사) have no file in output/, so keep their
+    // completed local records alongside indexed output files.
+    const textJobs = localJobs.filter(
+      (j) => j.status === 'complete' && Boolean(j.text) && !j.images.length && !j.videos?.length,
+    );
+    const history = textJobs.length
+      ? [...fileJobs, ...textJobs].sort((a, b) => b.createdAt - a.createdAt)
+      : fileJobs;
+    return [...active, ...history];
   }, [gallery, localJobs, fileJobs, writtenTimes]);
   const [deleting, setDeleting] = useState(false);
   const [previewJob, setPreviewJob] = useState<Job | null>(null);
@@ -196,7 +204,7 @@ export default function Gallery() {
   const shown = useMemo(
     () =>
       jobs.filter((j) => {
-        const matchSearch = `${j.settings.positive} ${j.settings.model}`
+        const matchSearch = `${j.settings.positive} ${j.settings.model} ${j.text || ''}`
           .toLowerCase()
           .includes(search.toLowerCase());
         if (!matchSearch) return false;
@@ -558,6 +566,13 @@ export default function Gallery() {
                             }
                           }}
                         />
+                      ) : j.status === 'complete' && j.text ? (
+                        <div className="flex h-full w-full flex-col justify-between bg-paper p-3 text-left">
+                          <span className="text-2xs font-semibold text-olive">추출된 프롬프트</span>
+                          <p className="line-clamp-6 whitespace-pre-wrap text-xs leading-relaxed text-ink [overflow-wrap:anywhere]">
+                            {j.text}
+                          </p>
+                        </div>
                       ) : (
                         <div className="flex h-full flex-col items-center justify-center gap-3 p-3 text-center text-xs text-muted">
                           <Images size={28} />
