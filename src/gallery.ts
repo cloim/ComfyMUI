@@ -70,11 +70,24 @@ export function gallerySettings(file: GalleryFile, fallbackNegative: string): Ge
   // Videos made before video families existed were recorded with an image family.
   const videoFamily = (family: ModelFamily) =>
     file.video && !isVideoFamily(family) ? 'ltx2' : family;
+  const s = file.summary || {};
   if (file.settings && typeof file.settings === 'object') {
     const settings = { ...defaults, ...file.settings, workflow: null };
+    // Workflow runs before 2026-12-04 recorded the model preset's values; the saved graph
+    // tells which model, LoRAs and sampler really ran.
+    if (settings.workflowName && s.model)
+      Object.assign(settings, {
+        architecture: familyOf(s),
+        model: s.model,
+        loras: Array.isArray(s.loras) ? s.loras.filter((l) => typeof l?.name === 'string') : [],
+        seed: num(s.seed, settings.seed),
+        steps: num(s.steps, settings.steps),
+        cfg: num(s.cfg, settings.cfg),
+        sampler: str(s.sampler, settings.sampler),
+        scheduler: str(s.scheduler, settings.scheduler),
+      });
     return { ...settings, architecture: videoFamily(settings.architecture) };
   }
-  const s = file.summary || {};
   return {
     ...defaults,
     architecture: videoFamily(familyOf(s)),

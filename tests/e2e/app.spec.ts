@@ -1,122 +1,57 @@
 import { savedState } from './database';
-import { defaults } from '../../src/domain';
 import { test, expect, type Page } from '@playwright/test';
 // Shared settings live in the app server's SQLite database; each test starts empty.
 test.beforeEach(async ({ request }) => {
   expect((await request.post('/api/state/reset')).ok()).toBe(true);
 });
-async function connect(page: Page) {
+const textToImage = 'Mock/Text to Image.json';
+const scene = (page: Page) => page.getByRole('textbox', { name: 'Scene', exact: true });
+const generate = (page: Page) => page.getByTestId('workflow-generate');
+// Connects, opens the text to image workflow and types its prompt directly.
+async function connect(page: Page, workflow = 'Text to Image') {
   await page.goto('/settings');
   await page.getByRole('button', { name: '저장하고 연결 확인' }).click();
   await expect(page.getByText('서버에 연결했어요')).toBeVisible();
   await expect(page.getByRole('link', { name: /ComfyUI 연결 문서/ })).toHaveCount(0);
   await page.goto('/create');
-  await page.locator('summary').filter({ hasText: '프롬프트' }).click();
-  await page.locator('summary').filter({ hasText: /^LoRA/ }).click();
-  await page
-    .getByRole('combobox', { name: '모델', exact: true })
-    .selectOption({ label: 'Flux1.D/test-model.safetensors' });
+  await page.getByRole('combobox', { name: 'ComfyUI 워크플로' }).selectOption({ label: workflow });
+  const direct = page.getByRole('button', { name: '프롬프트 직접 쓰기' });
+  await expect(direct.or(scene(page))).toBeVisible();
+  if (await direct.isVisible()) await direct.click();
 }
-test('mobile layout, advanced values and persistence', async ({ page }) => {
+test('menus lead to the workflow screen and old addresses open it', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await connect(page);
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('만들기');
-  await page.getByLabel('Steps', { exact: true }).fill('32');
-  await page.getByLabel('CFG', { exact: true }).fill('6.5');
-  // The preset menu is gone; its old address opens the create screen.
-  await expect(
-    page.getByRole('navigation', { name: '모바일 메뉴' }).getByRole('link', { name: '프리셋' }),
-  ).toHaveCount(0);
-  await page.goto('/presets');
-  await expect(page).toHaveURL(/create$/);
-  await page.reload();
-  expect(await savedState(page, 'cm-settings').then((value) => value.steps)).toBe(32);
-  // Generation is covered by the protocol tests; this one leaves no output files behind.
+  const menu = page.getByRole('navigation', { name: '모바일 메뉴' });
+  await expect(menu.getByRole('link')).toHaveText(['만들기', '모델', '기록', '설정']);
+  // The model presets are gone; their old addresses open the create screen.
+  await expect(page.getByRole('radio', { name: '새 이미지' })).toHaveCount(0);
+  for (const path of ['/presets', '/video']) {
+    await page.goto(path);
+    await expect(page).toHaveURL(/create$/);
+  }
+  await page.goto('/models?tab=profiles');
+  await expect(page.getByRole('tab')).toHaveText(['Checkpoints', 'LoRA']);
+  await expect(page.getByRole('tab', { name: 'Checkpoints' })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  await page.goto('/create');
   await expect(page.getByText('아직 생성한 이미지가 없어요')).toBeVisible();
   await page.setViewportSize({ width: 325, height: 667 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.screenshot({ path: 'docs/qa-result-325.png' });
-  await expect(page.getByRole('link', { name: '결과 보기', exact: true })).toHaveCount(0);
   expect(errors).toEqual([]);
-});
-test('real protocol submission, LoRA chain, batch outputs, poll fallback and reuse', async ({
-  page,
-}) => {
-  await connect(page);
-  await page.getByRole('button', { name: '추가', exact: true }).click();
-  await page.getByRole('button', { name: 'Flux1.D/soft.safetensors', exact: true }).click();
-  await expect(page.getByLabel('생성 수', { exact: true })).toHaveCount(0);
-  const submitted = page.waitForRequest(
-    (r) => r.url().endsWith('/comfy/prompt') && r.method() === 'POST',
-  );
-  await page.getByTestId('generate').click();
-  const body = (await submitted).postDataJSON();
-  expect(body.prompt['100'].inputs.lora_name).toBe('Flux1.D/soft.safetensors');
-  expect(body.prompt['4'].inputs.batch_size).toBe(1);
-  expect(body.client_id).toBeTruthy();
-  await expect(page.getByText('생성 완료', { exact: true })).toBeVisible({ timeout: 15000 });
-
-  // 업스케일은 원본 출력 이미지를 업스케일 모델로 확대하고 생성 화면 설정은 그대로 둔다
-  const before = await savedState(page, 'cm-settings');
-  await page.getByRole('button', { name: '업스케일', exact: true }).click();
-  await page.getByLabel('업스케일 모델', { exact: true }).selectOption('4x-UltraSharp.pth');
-  await page.getByRole('radio', { name: '2x', exact: true }).click();
-  await page.getByRole('radio', { name: '끄기', exact: true }).click();
-  const plain = page.waitForRequest(
-    (r) => r.url().endsWith('/comfy/prompt') && r.method() === 'POST',
-  );
-  await page.getByRole('button', { name: '업스케일 시작', exact: true }).click();
-  const plainBody = (await plain).postDataJSON().prompt;
-  expect(plainBody['50'].class_type).toBe('LoadImage');
-  expect(plainBody['50'].inputs.image).toMatch(/ \[output\]$/);
-  expect(plainBody['51'].inputs.model_name).toBe('4x-UltraSharp.pth');
-  expect(plainBody['53'].inputs.width).toBe(before.width * 2);
-  expect(plainBody['53'].inputs.height).toBe(before.height * 2);
-  expect(plainBody['7'].inputs.images).toEqual(['53', 0]);
-  expect(plainBody['5']).toBeUndefined();
-  await expect(page.getByText('생성 완료', { exact: true })).toBeVisible({ timeout: 15000 });
-  const after = await savedState(page, 'cm-settings');
-  expect([after.width, after.height]).toEqual([before.width, before.height]);
-
-  // 디테일 보정을 켜면 확대한 이미지를 낮은 강도로 다시 샘플링한다
-  await page.getByRole('button', { name: '업스케일', exact: true }).click();
-  await page.getByRole('radio', { name: '보통', exact: true }).click();
-  const refined = page.waitForRequest(
-    (r) => r.url().endsWith('/comfy/prompt') && r.method() === 'POST',
-  );
-  await page.getByRole('button', { name: '업스케일 시작', exact: true }).click();
-  const refinedBody = (await refined).postDataJSON().prompt;
-  expect(refinedBody['54'].class_type).toBe('VAEEncode');
-  expect(refinedBody['5'].inputs.latent_image).toEqual(['54', 0]);
-  expect(refinedBody['5'].inputs.denoise).toBe(0.35);
-  expect(refinedBody['4']).toBeUndefined();
-  await expect(page.getByText('생성 완료', { exact: true })).toBeVisible({ timeout: 15000 });
-
-  await page.getByRole('link', { name: '설정 재사용', exact: true }).click();
-  expect(await savedState(page, 'cm-settings').then((value) => value.upscale ?? null)).toBeNull();
-  expect(await savedState(page, 'cm-settings').then((value) => value.loras[0].name)).toBe(
-    'Flux1.D/soft.safetensors',
-  );
-  await page
-    .getByRole('navigation', { name: '모바일 메뉴' })
-    .getByRole('link', { name: '기록', exact: true })
-    .click();
-  // 원본 1장과 업스케일 2장이 각각 카드로 보인다
-  await expect(page.getByRole('button', { name: '완료 이미지 상세 보기' })).toHaveCount(3);
-  await page.getByRole('button', { name: '완료 이미지 상세 보기' }).first().click();
-  await expect(page.getByRole('dialog')).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 test('server validation errors and queued-only cancellation', async ({ page }) => {
   await connect(page);
-  await page.getByLabel('그리고 싶은 장면', { exact: true }).fill('reject');
-  await page.getByTestId('generate').click();
+  await scene(page).fill('reject');
+  await generate(page).click();
   await expect(page.getByText('생성을 다시 확인해 주세요', { exact: true })).toBeVisible();
   await expect(page.getByText(/테스트 모델 검증 실패 \(400\)/).first()).toBeVisible();
-  await page.getByLabel('그리고 싶은 장면', { exact: true }).fill('slow');
-  await page.getByTestId('generate').click();
+  await scene(page).fill('slow');
+  await generate(page).click();
   await expect(page.getByRole('button', { name: '대기 취소', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '대기 취소', exact: true }).click();
   await expect(page.getByText('생성 취소됨', { exact: true })).toBeVisible();
@@ -126,178 +61,50 @@ test('pending jobs resume after reload, execution errors recover and cross-origi
   request,
 }) => {
   await connect(page);
-  await page.getByLabel('그리고 싶은 장면', { exact: true }).fill('slow');
-  await page.getByTestId('generate').click();
+  await scene(page).fill('slow');
+  await generate(page).click();
   await expect(page.getByRole('button', { name: '대기 취소', exact: true })).toBeVisible();
   await page.reload();
   await expect(page.getByRole('button', { name: '대기 취소', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '대기 취소', exact: true }).click();
   await expect(page.getByText('생성 취소됨', { exact: true })).toBeVisible();
-  await page.locator('summary').filter({ hasText: '프롬프트' }).click();
-  await page.getByLabel('그리고 싶은 장면', { exact: true }).fill('execution-error');
-  await page.getByTestId('generate').click();
+  await scene(page).fill('execution-error');
+  await generate(page).click();
   await expect(page.getByText('생성을 다시 확인해 주세요', { exact: true })).toBeVisible({
     timeout: 10000,
   });
   await expect(page.getByText(/mock out of memory/).first()).toBeVisible();
-  await expect(page.getByTestId('generate')).toBeEnabled();
+  await expect(generate(page)).toBeEnabled();
   const rejected = await request.post('/comfy/prompt', {
     headers: { Origin: 'https://example.com' },
     data: {},
   });
   expect(rejected.status()).toBe(403);
 });
-test('기존 API 워크플로 대신 선택한 모델의 기본 생성 설정을 사용한다', async ({
+test('DB 연결을 기다리는 동안 기본값을 저장하지 않고 복구 후 기존 입력을 불러온다', async ({
   page,
   request,
 }) => {
-  await request.post('/api/state', {
-    data: {
-      values: {
-        'cm-settings': { ...defaults, workflow: { '1': { class_type: 'SaveImage', inputs: {} } } },
-      },
-      revisions: { 'cm-settings': 0 },
-    },
-  });
   await connect(page);
-  await expect(page.getByRole('button', { name: 'API 워크플로', exact: true })).toHaveCount(0);
-  await expect
-    .poll(() => savedState(page, 'cm-settings').then((value) => value.workflow))
-    .toBeNull();
-  await expect(page.getByLabel('Steps', { exact: true })).toBeVisible();
-});
-
-test('DB 연결을 기다리는 동안 기본값을 저장하지 않고 복구 후 기존 설정을 불러온다', async ({
-  page,
-  request,
-}) => {
-  await page.goto('/create');
-  await page.locator('summary').filter({ hasText: '프롬프트' }).click();
-  await page.locator('#positive').fill('서버의 저장 설정');
-  await savedState(page, 'cm-settings');
+  await scene(page).fill('서버의 저장 입력');
+  const saved = async () =>
+    (await (await request.get('/api/state')).json()).entries['cm-workflow-inputs']?.value[
+      textToImage
+    ]?.values['2#text'];
+  await expect.poll(saved).toBe('서버의 저장 입력');
   await page.route('**/api/state', (route) => route.abort('internetdisconnected'));
   await page.reload();
   await expect(page.getByText('연결이 복구되면 저장된 상태를 다시 불러옵니다.')).toBeVisible();
-  expect(
-    (await (await request.get('/api/state')).json()).entries['cm-settings'].value.positive,
-  ).toBe('서버의 저장 설정');
+  expect(await saved()).toBe('서버의 저장 입력');
   await page.unroute('**/api/state');
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
-  await page.locator('summary').filter({ hasText: '프롬프트' }).click();
-  await expect(page.locator('#positive')).toHaveValue('서버의 저장 설정');
-});
-
-test('layouts and inline detail settings fit 325, 390 and 1440px', async ({ page }) => {
-  for (const width of [325, 390, 1440]) {
-    await page.setViewportSize({ width, height: 844 });
-    await page.goto('/create');
-    await page.locator('summary').filter({ hasText: '프롬프트' }).click();
-    await page.locator('summary').filter({ hasText: /^LoRA/ }).click();
-    expect(
-      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
-    ).toBe(true);
-    if (width === 325) {
-      const splitWords = await page.evaluate(() => {
-        const bad: string[] = [];
-        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-        while (walker.nextNode()) {
-          const node = walker.currentNode,
-            parent = node.parentElement;
-          if (
-            !parent ||
-            parent.closest('.sr-only, script, style') ||
-            !parent.getClientRects().length
-          )
-            continue;
-          for (const match of (node.textContent || '').matchAll(/[가-힣]{2,}/g)) {
-            const range = document.createRange();
-            range.setStart(node, match.index!);
-            range.setEnd(node, match.index! + match[0].length);
-            if (new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size > 1)
-              bad.push(match[0]);
-          }
-        }
-        return bad;
-      });
-      expect(splitWords).toEqual([]);
-    }
-    await expect(page.getByRole('button', { name: '고급 설정', exact: true })).toHaveCount(0);
-    await page.getByLabel('Steps', { exact: true }).scrollIntoViewIfNeeded();
-    await expect(page.getByLabel('Steps', { exact: true })).toBeVisible();
-    await page.evaluate(() => document.getElementById('main')!.scrollTo(0, 0));
-    await page.screenshot({ path: `docs/qa-create-${width}.png` });
-  }
-});
-test('invalid fields show anchored errors without shifting the form', async ({ page }) => {
-  await page.goto('/settings');
-  const address = page.getByLabel('ComfyUI 서버 주소', { exact: true });
-  const button = page.getByRole('button', { name: '저장하고 연결 확인' });
-  // The first connection check shows a spinner in the button; measure after it settles.
-  await expect(button).toBeEnabled();
-  await address.fill('file:///invalid');
-  const before = await button.boundingBox();
-  await button.click();
-  await expect(address).toHaveAttribute('aria-invalid', 'true');
-  await expect(page.getByRole('alert')).toBeVisible();
-  expect(await button.boundingBox()).toEqual(before);
-});
-test('family-first model selection and GGUF submission without classification controls', async ({
-  page,
-}) => {
-  await connect(page);
-  await page.getByLabel('모델 계열', { exact: true }).selectOption('flux');
-  const modelSelect = page.getByRole('combobox', { name: '모델', exact: true });
-  await expect(page.getByRole('button', { name: '모델 선택', exact: true })).toHaveCount(0);
-  await modelSelect.selectOption({ label: 'Flux1.D/forest-Q4.gguf (GGUF)' });
-  await expect(modelSelect.locator('option:checked')).toHaveText('Flux1.D/forest-Q4.gguf (GGUF)');
-  await page.getByRole('button', { name: '추가', exact: true }).click();
-  await expect(
-    page.getByRole('button', { name: 'Krea2/style.safetensors', exact: true }),
-  ).toHaveCount(0);
-  await page.getByRole('button', { name: 'Flux1.D/style.safetensors', exact: true }).click();
-  const sent = page.waitForRequest(
-    (r) => r.url().endsWith('/comfy/prompt') && r.method() === 'POST',
-  );
-  await page.getByTestId('generate').click();
-  const body = (await sent).postDataJSON();
-  expect(body.prompt['1'].class_type).toBe('UnetLoaderGGUF');
-  expect(body.prompt['1'].inputs.unet_name).toBe('Flux1.D/forest-Q4.gguf');
-  expect(body.prompt['8'].class_type).toBe('DualCLIPLoader');
-  await expect(page.getByText('생성 완료', { exact: true })).toBeVisible({ timeout: 10000 });
-  await expect(page.getByRole('button', { name: '모델과 LoRA 계열 분류' })).toHaveCount(0);
-  await page.getByLabel('모델 계열', { exact: true }).selectOption('krea2');
-  expect(await savedState(page, 'cm-settings').then((value) => value.loras)).toHaveLength(0);
-});
-test('four image families generate directly with their native graph', async ({ page }) => {
-  await connect(page);
-  const familySelect = page.getByLabel('모델 계열', { exact: true });
-  await expect(familySelect.locator('optgroup[label="이미지"] option')).toHaveCount(4);
-  await expect(familySelect.locator('optgroup[label="영상"] option')).toHaveCount(2);
-  for (const [family, clipType, latent, positive] of [
-    ['flux', 'flux', 'EmptySD3LatentImage', 'CLIPTextEncode'],
-    ['krea2', 'krea2', 'EmptySD3LatentImage', 'CLIPTextEncode'],
-    ['moss', 'moss_image', 'EmptyFlux2LatentImage', 'CLIPTextEncode'],
-    ['qwen21', 'qwen_image', 'EmptyFlux2LatentImage', 'TextEncodeQwenImage21'],
-  ]) {
-    await page.getByLabel('모델 계열', { exact: true }).selectOption(family);
-    await expect(page.getByTestId('generate')).toBeEnabled();
-    await expect(page.getByText(/이 모델은 전용 API 워크플로/)).toHaveCount(0);
-    const sent = page.waitForRequest(
-      (r) => r.url().endsWith('/comfy/prompt') && r.method() === 'POST',
-    );
-    await page.getByTestId('generate').click();
-    const body = (await sent).postDataJSON();
-    expect(body.prompt['8'].inputs.type).toBe(clipType);
-    expect(body.prompt['4'].class_type).toBe(latent);
-    expect(body.prompt['2'].class_type).toBe(positive);
-    await expect(page.getByText('생성 완료', { exact: true })).toBeVisible({ timeout: 10000 });
-  }
+  await expect(scene(page)).toHaveValue('서버의 저장 입력');
 });
 test('click image surface opens fullscreen viewer with zoom controls, pinch ready, and closes cleanly', async ({
   page,
 }) => {
   await connect(page);
-  await page.getByTestId('generate').click();
+  await generate(page).click();
   await expect(page.getByText('생성 완료', { exact: true })).toBeVisible({ timeout: 10000 });
 
   // 독립 확장 버튼 래퍼가 없는지 확인
@@ -330,46 +137,10 @@ test('click image surface opens fullscreen viewer with zoom controls, pinch read
   await page.keyboard.press('Escape');
   await expect(viewer).toHaveCount(0);
 });
-test('advanced settings highlights non-recommended values and restores them per field', async ({
+test('LoRA manager browses, updates metadata, adds to the workflow, and downloads from CivitAI', async ({
   page,
 }) => {
-  await page.goto('/create');
-  await page.locator('summary').filter({ hasText: '프롬프트' }).click();
-  await page.locator('summary').filter({ hasText: /^LoRA/ }).click();
-  await expect(page.getByText(/최고 화질 공식 권장값/)).toHaveCount(0);
-
-  // 권장값 상태에서는 되돌리기 버튼이 비활성화된다
-  const cfg = page.getByLabel('CFG', { exact: true });
-  const reset = page.getByRole('button', { name: 'CFG 권장값(1)으로 되돌리기' });
-  await cfg.fill('1');
-  await expect(reset).toBeDisabled();
-
-  // 권장값과 다르면 황색 배경과 함께 되돌리기 버튼이 활성화된다
-  await cfg.fill('3.5');
-  await expect(cfg).toHaveClass(/bg-amber-50/);
-  await expect(reset).toBeEnabled();
-  await reset.click();
-  expect(await cfg.inputValue()).toBe('1');
-  await expect(cfg).not.toHaveClass(/bg-amber-50/);
-
-  // 도움말 아이콘을 누르면 HTML 툴팁으로 속성 설명을 보여준다
-  await page.getByRole('button', { name: 'Sampler 도움말' }).click();
-  await expect(page.getByRole('tooltip')).toContainText('노이즈를 걷어내는 계산 방식');
-  await expect(page.getByRole('button', { name: '너비 도움말' })).toHaveCount(0);
-
-  // 생성 설정과 크기 설정을 상세 설정에서 함께 조절한다
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(page.getByLabel('생성 수', { exact: true })).toHaveCount(0);
-  await page.getByLabel('너비', { exact: true }).fill('768');
-  await page.getByLabel('높이', { exact: true }).fill('1024');
-  await page.getByRole('button', { name: '가로와 세로 바꾸기' }).click();
-  expect(await page.getByLabel('너비', { exact: true }).inputValue()).toBe('1024');
-  expect(await page.getByLabel('높이', { exact: true }).inputValue()).toBe('768');
-});
-test('LoRA manager browses, updates metadata, applies trigger words, and downloads from CivitAI', async ({
-  page,
-}) => {
-  await connect(page);
+  await connect(page, 'LoRA switch');
   await page.goto('/loras');
 
   await expect(page.getByRole('heading', { name: 'Flux Soft Portrait LoRA' })).toBeVisible();
@@ -432,15 +203,22 @@ test('LoRA manager browses, updates metadata, applies trigger words, and downloa
   await detailDialog.getByRole('button', { name: '원격 버전 조회' }).click();
   await expect(detailDialog.getByText('v2.0 HD')).toBeVisible();
 
-  // 적용 후 생성 화면으로 이동 (트리거 워드 자동 반영)
-  await detailDialog.getByRole('button', { name: '적용 후 생성 화면으로' }).click();
+  // 만들기에서 고른 워크플로의 LoRA 뒤에 이어 붙인다
+  await detailDialog.getByRole('button', { name: '워크플로에 추가하고 만들기로' }).click();
   await expect(page).toHaveURL(/\/create$/);
-  await expect(page.getByText('Flux1.D/soft.safetensors')).toBeVisible();
-  const promptVal = await page.getByLabel('그리고 싶은 장면', { exact: true }).inputValue();
-  expect(promptVal).toContain('soft studio glow');
+  await expect
+    .poll(() =>
+      savedState(page, 'cm-workflow-inputs').then((value) => value['Mock/LoRA switch.json']?.loras),
+    )
+    .toEqual([{ name: 'Flux1.D/soft.safetensors', strength: expect.any(Number) }]);
+  // The workflow's LoRA is switched off, so the added one waits for it.
+  await expect(
+    page.getByText(/추가한 LoRA 1개는 워크플로의 LoRA 노드가 실행될 때만/),
+  ).toBeVisible();
 
   // 다시 LoRA 화면에서 CivitAI 다운로드 수행
   await page.goto('/loras');
+  await expect(page.getByRole('button', { name: '추가됨' })).toHaveCount(1);
   await page.getByRole('button', { name: 'CivitAI 다운로드' }).click();
   const dlDialog = page.getByRole('dialog');
   await dlDialog
@@ -454,54 +232,23 @@ test('LoRA manager browses, updates metadata, applies trigger words, and downloa
     page.getByRole('heading', { name: /Flux Soft Portrait v2 \(990500\)/ }),
   ).toBeVisible();
 });
-test('quick badges removed, collapsed negative prompt, and tabbed settings with default prompts', async ({
-  page,
-}) => {
+test('settings tabs and word breaks at 325px', async ({ page }) => {
   await page.goto('/create');
-  await page.locator('summary').filter({ hasText: '프롬프트' }).click();
-  await page.locator('summary').filter({ hasText: /^LoRA/ }).click();
-
-  // 1. 스니펫 드롭다운이 제거되었는지 확인
-  await expect(page.getByRole('button', { name: /스니펫/ })).toHaveCount(0);
-
-  // 2. 네거티브 프롬프트가 기본 접은 상태인지 확인
-  const negToggle = page.getByRole('button', { name: '네거티브 프롬프트', exact: true });
-  await expect(negToggle).toHaveAttribute('aria-expanded', 'false');
-  await expect(page.locator('#negative')).toHaveCount(0);
-  await negToggle.click();
-  await expect(negToggle).toHaveAttribute('aria-expanded', 'true');
-  await expect(page.locator('#negative')).toBeVisible();
-
-  // 3. 단축 배지 기능은 제거됨
-  await expect(page.getByRole('button', { name: '단축 배지 관리' })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'cinematic lighting' })).toHaveCount(0);
-
-  // 4. 내비게이션이 '설정'으로 변경되고 카테고리 탭(연결 설정, 기본 프롬프트 설정, 앱 및 알림)이 동작하는지 확인
   await page
     .getByRole('navigation', { name: '모바일 메뉴' })
     .getByRole('link', { name: '설정', exact: true })
     .click();
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('설정');
-
+  await expect(page.getByRole('tab')).toHaveCount(3);
+  await expect(page.getByRole('tab', { name: 'AI 텍스트 모델', exact: true })).toBeVisible();
+  await expect(page.getByRole('tab', { name: '기본 프롬프트 설정' })).toHaveCount(0);
   const connTab = page.getByRole('tab', { name: '연결 설정', exact: true });
-  const promptTab = page.getByRole('tab', { name: '기본 프롬프트 설정', exact: true });
   const appTab = page.getByRole('tab', { name: '앱 및 알림', exact: true });
-
   await expect(connTab).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByRole('heading', { name: 'ComfyUI 연결' })).toBeVisible();
-
   await appTab.click();
   await expect(appTab).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByRole('heading', { name: '앱 설치와 업데이트' })).toBeVisible();
-
-  // 5. 기본 프롬프트 설정 탭에서 기본 프롬프트 수정 및 저장 확인
-  await promptTab.click();
-  await expect(promptTab).toHaveAttribute('aria-selected', 'true');
-  await page
-    .getByLabel('기본 포지티브 프롬프트', { exact: true })
-    .fill('studio portrait, golden hour glow');
-  await page.getByLabel('기본 네거티브 프롬프트', { exact: true }).fill('lowres, bad anatomy');
-  await page.getByRole('button', { name: '기본 프롬프트 저장', exact: true }).click();
 
   // 325px 뷰포트에서 어절 분절 0건 및 가로 넘침 없음 확인
   await page.setViewportSize({ width: 325, height: 667 });
@@ -527,15 +274,8 @@ test('quick badges removed, collapsed negative prompt, and tabbed settings with 
     return bad;
   });
   expect(splitWords).toEqual([]);
-
-  await page.goto('/create');
-  await page.locator('summary').filter({ hasText: '프롬프트' }).click();
-  await page.locator('summary').filter({ hasText: /^LoRA/ }).click();
-  await expect(page.getByLabel('그리고 싶은 장면', { exact: true })).toHaveValue(
-    'studio portrait, golden hour glow',
-  );
 });
-test('Model manager browses checkpoints and diffusion models, filters, applies to generation, and downloads from CivitAI', async ({
+test('Model manager browses checkpoints and diffusion models, filters, and downloads from CivitAI', async ({
   page,
 }) => {
   await connect(page);
@@ -584,7 +324,7 @@ test('Model manager browses checkpoints and diffusion models, filters, applies t
   await expect(page.getByRole('heading', { name: 'Flux Studio Checkpoint FP8' })).toBeVisible();
   await page.keyboard.press('Escape');
 
-  // 상세 모달 열기, 원격 버전 조회 및 생성 화면으로 모델 적용
+  // 상세 모달 열기와 원격 버전 조회. 모델은 워크플로에서 고르므로 생성 적용은 없다
   await page.getByRole('heading', { name: 'Krea2 Turbo 8-Step Diffusion' }).click();
   const detailDialog = page.getByRole('dialog');
   await expect(detailDialog).toBeVisible();
@@ -634,12 +374,9 @@ test('Model manager browses checkpoints and diffusion models, filters, applies t
   await detailDialog.getByRole('button', { name: '원격 버전 조회' }).click();
   await expect(detailDialog.getByText('v3.0 Studio FP8')).toBeVisible();
 
-  await detailDialog.getByRole('button', { name: '적용 후 생성 화면으로' }).click();
-  await expect(page).toHaveURL(/\/create$/);
-  expect(await savedState(page, 'cm-settings').then((value) => value.architecture)).toBe('krea2');
-  expect(await savedState(page, 'cm-settings').then((value) => value.model)).toBe(
-    'Krea2/krea2_turbo.safetensors',
-  );
+  await expect(detailDialog.getByRole('button', { name: '적용 후 생성 화면으로' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: '생성 적용' })).toHaveCount(0);
 
   // 다시 모델 화면으로 이동하여 CivitAI 모델 다운로드 수행
   await page.goto('/models');
@@ -656,13 +393,9 @@ test('Model manager browses checkpoints and diffusion models, filters, applies t
     page.getByRole('heading', { name: /Flux Studio Checkpoint v3 \(992100\) file 5501/ }),
   ).toBeVisible();
 });
-test('sidebar cleanup, model dropdown, LoRA keyboard strength, ratio dropdown, and single-line gallery filters', async ({
-  page,
-  browser,
-}) => {
+test('sidebar cleanup and single-line gallery filters', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await connect(page);
-
   // 1. 사이드바 문구 제거와 연결 상태가 브랜딩 오른쪽에 있는지 확인
   const sidebar = page.getByRole('complementary');
   const badge = sidebar.getByRole('link', { name: '연결됨', exact: true });
@@ -675,45 +408,7 @@ test('sidebar cleanup, model dropdown, LoRA keyboard strength, ratio dropdown, a
   await expect(page.getByRole('banner').getByRole('link', { name: '연결됨' })).toBeHidden();
   await expect(page.getByText('연결 관리')).toHaveCount(0);
   await expect(page.getByText('상상을 위한, 가벼운 작업실')).toHaveCount(0);
-
-  // 2. 만들기 화면 문구 및 관리 버튼, 입력 보조 제거 확인
-  await expect(page.getByText('모든 설정은 자동 저장돼요')).toHaveCount(0);
-  await expect(page.getByText('입력 보조:')).toHaveCount(0);
-  await expect(page.getByRole('link', { name: '관리', exact: true })).toHaveCount(0);
-
-  // 3. 모델은 계열과 같은 줄의 드롭다운에서 바로 선택
-  const modelSelect = page.getByRole('combobox', { name: '모델', exact: true });
-  const familyBox = await page.getByLabel('모델 계열', { exact: true }).boundingBox();
-  const modelBox = await modelSelect.boundingBox();
-  expect(Math.abs(familyBox!.y - modelBox!.y)).toBeLessThanOrEqual(2);
-  await modelSelect.selectOption({ label: 'Flux1.D/another.safetensors' });
-  await expect
-    .poll(() => savedState(page, 'cm-settings').then((value) => value.model))
-    .toBe('Flux1.D/another.safetensors');
-  await modelSelect.selectOption({ label: 'Flux1.D/test-model.safetensors' });
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-
-  // 5. LoRA 강도 클릭하여 키보드 입력 지원 확인
-  await page.getByRole('button', { name: '추가', exact: true }).click();
-  await page.getByRole('button', { name: 'Flux1.D/soft.safetensors', exact: true }).click();
-  await page.getByRole('button', { name: /LoRA 1 모델 강도 값 직접 입력/ }).click();
-  const strengthInput = page.getByLabel('LoRA 1 모델 강도 수치 입력', { exact: true });
-  await expect(strengthInput).toBeVisible();
-  await strengthInput.fill('0.65');
-  await strengthInput.press('Enter');
-  await expect(
-    page.getByRole('button', { name: 'LoRA 1 모델 강도 값 직접 입력 (0.65)' }),
-  ).toBeVisible();
-
-  // 6. 이미지 설정 비율 드롭다운 변경 확인
-  const ratioSelect = page.getByLabel('비율', { exact: true });
-  await expect(ratioSelect).toBeVisible();
-  await ratioSelect.selectOption('1024x576');
-  await expect(page.getByLabel('너비', { exact: true })).toHaveValue('1024');
-  await expect(page.getByLabel('높이', { exact: true })).toHaveValue('576');
-  await expect(page.getByLabel('해상도', { exact: true })).toHaveCount(0);
-
-  // 7. 기록 화면 넓은 화면에서 배지 필터와 모델/LoRA 드롭다운 한줄 표시 확인
+  // 기록 화면 넓은 화면에서 모델/LoRA 드롭다운 한줄 표시 확인
   await page.goto('/gallery');
   await expect(page.getByRole('button', { name: '즐겨찾기', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '전체 상태', exact: true })).toHaveCount(0);
@@ -722,92 +417,7 @@ test('sidebar cleanup, model dropdown, LoRA keyboard strength, ratio dropdown, a
   expect(favBtnBox).not.toBeNull();
   expect(loraSelectBox).not.toBeNull();
   expect(Math.abs(favBtnBox!.y - loraSelectBox!.y)).toBeLessThanOrEqual(2);
-
-  // 8. 모바일 뷰포트(390x844)에서도 모델 드롭다운이 계열 옆 한 줄에 들어가는지 확인
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/create');
-  await page.locator('summary').filter({ hasText: '프롬프트' }).click();
-  await page.locator('summary').filter({ hasText: /^LoRA/ }).click();
-  const mobileModel = page.getByRole('combobox', { name: '모델', exact: true });
-  const mobileModelBox = await mobileModel.boundingBox();
-  const mobileFamilyBox = await page.getByLabel('모델 계열', { exact: true }).boundingBox();
-  expect(Math.abs(mobileModelBox!.y - mobileFamilyBox!.y)).toBeLessThanOrEqual(2);
-  expect(mobileModelBox!.x + mobileModelBox!.width).toBeLessThanOrEqual(390);
-  await expect(mobileModel.locator('option:checked')).toHaveText('Flux1.D/test-model.safetensors');
-
-  // 9. 설정 - 프롬프트 어셈블 기존 요소/속성 수정, 검색 및 일괄 편집 관리 확인
-  await page.goto('/settings');
-  await page.getByRole('tab', { name: '기본 프롬프트 설정' }).click();
-  // 요소 목록에서 손잡이로 순서 변경 (키보드 드래그)
-  const elementHandle = page.getByRole('button', { name: '구도 요소 순서 변경' });
-  await elementHandle.focus();
-  await page.keyboard.press('Space');
-  await page.waitForTimeout(150);
-  await page.keyboard.press('ArrowUp');
-  await page.waitForTimeout(150);
-  await page.keyboard.press('Space');
-  await expect
-    .poll(async () =>
-      page
-        .getByRole('list', { name: '어셈블 요소 목록' })
-        .getByRole('button', { name: /요소 편집$/ })
-        .allInnerTexts(),
-    )
-    .toEqual([
-      expect.stringContaining('앵글'),
-      expect.stringContaining('구도'),
-      expect.stringContaining('구성'),
-    ]);
-
-  // 요소 편집 화면으로 이동해 속성 수정, 추가, 삭제
-  await page.getByRole('button', { name: '구성 요소 편집' }).click();
-  await expect(page.getByLabel('선택 요소 이름', { exact: true })).toHaveValue('구성');
-  await page.getByRole('button', { name: '구성 close-up 속성 수정' }).click();
-  const editAttrInput = page.getByLabel('기존 속성 수정 입력', { exact: true });
-  await expect(editAttrInput).toBeVisible();
-  await editAttrInput.fill('close-up-edited');
-  await page.getByRole('button', { name: '수정 저장' }).click();
-  await expect(page.getByRole('button', { name: '구성 close-up-edited 속성 수정' })).toBeVisible();
-
-  await page.getByLabel('구성 속성 추가 입력', { exact: true }).fill('macro, macro');
-  await page.getByRole('button', { name: '구성 속성 추가' }).click();
-  await expect(page.getByRole('button', { name: '구성 macro 속성 수정' })).toHaveCount(1);
-  await page.getByRole('button', { name: '구성 macro 속성 삭제' }).click();
-  await expect(page.getByRole('button', { name: '구성 macro 속성 수정' })).toHaveCount(0);
-
-  await page.getByRole('button', { name: '일괄 편집' }).click();
-  const bulkArea = page.getByLabel('구성 속성 일괄 편집', { exact: true });
-  await expect(bulkArea).toBeVisible();
-  expect(await bulkArea.inputValue()).toContain('close-up-edited');
-  await page.getByRole('button', { name: '일괄 적용' }).click();
-  await expect(bulkArea).toHaveCount(0);
-
-  // 요소 목록으로 돌아가기
-  await page.getByRole('button', { name: '요소 목록' }).click();
-  await expect(page.getByRole('button', { name: '구성 요소 편집' })).toBeVisible();
-
-  // 10. 새로고침 및 다른 기기(새 브라우저 컨텍스트) 접속 시 선택/입력 상태 유지 확인
-  await page.goto('/create');
-  await page.locator('summary').filter({ hasText: '프롬프트' }).click();
-  await page.reload();
-  await expect(page.getByLabel('비율', { exact: true })).toHaveValue('1024x576');
-  await expect(
-    page.getByRole('button', { name: 'LoRA 1 모델 강도 값 직접 입력 (0.65)' }),
-  ).toBeVisible();
-
-  const otherDeviceContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
-  const otherPage = await otherDeviceContext.newPage();
-  await otherPage.goto('/create');
-  await expect(otherPage.getByLabel('비율', { exact: true })).toHaveValue('1024x576');
-  await expect(
-    otherPage.getByRole('button', { name: 'LoRA 1 모델 강도 값 직접 입력 (0.65)' }),
-  ).toBeVisible();
-  await expect
-    .poll(() => savedState(otherPage, 'cm-settings').then((value) => value.model))
-    .toBe('Flux1.D/test-model.safetensors');
-  await otherDeviceContext.close();
 });
-
 test('gallery lists the ComfyUI output folder and deleting removes the file', async ({ page }) => {
   await connect(page);
   type GalleryFile = {
@@ -821,12 +431,12 @@ test('gallery lists the ComfyUI output folder and deleting removes the file', as
 
   // 앱으로 2장을 만든다 (다른 테스트가 만든 파일은 기준 목록으로 제외)
   const baseline = new Set((await gallery()).map((f) => f.filename));
-  const prompt = page.getByLabel('그리고 싶은 장면', { exact: true });
+  const prompt = scene(page);
   await prompt.fill('갤러리 동기화 확인용 장면');
   // Each file appears when the app reads the finished job, so waiting for it per run keeps
   // the second job from being left running (the first run's 완료 text is still visible).
   for (let i = 0; i < 2; i++) {
-    await page.getByTestId('generate').click();
+    await generate(page).click();
     await expect
       .poll(async () => (await gallery()).filter((f) => !baseline.has(f.filename)).length, {
         timeout: 15000,
@@ -836,7 +446,10 @@ test('gallery lists the ComfyUI output folder and deleting removes the file', as
   }
   const created = (await gallery()).filter((f) => !baseline.has(f.filename));
   // 앱 설정이 PNG에 저장되고 워크플로 요약도 읽힌다
-  expect(created[0].settings?.positive).toBe('갤러리 동기화 확인용 장면');
+  expect(created[0].settings).toMatchObject({
+    positive: '갤러리 동기화 확인용 장면',
+    workflowName: textToImage,
+  });
   expect(created[0].summary?.positive).toBe('갤러리 동기화 확인용 장면');
 
   await page.goto('/gallery');
@@ -878,10 +491,11 @@ test('gallery lists the ComfyUI output folder and deleting removes the file', as
   await page.reload();
   await expect(deleteButtons).toHaveCount(total - 1);
 
-  // 파일에서 설정을 그대로 복원해 재사용한다
+  // 파일에서 워크플로와 입력을 그대로 복원해 재사용한다
   await page.getByRole('button', { name: '완료 이미지 상세 보기' }).first().click();
   await page.getByRole('link', { name: '설정 재사용', exact: true }).click();
   await expect(page).toHaveURL(/\/create$/);
+  await prompt.waitFor();
   await expect(prompt).toHaveValue('갤러리 동기화 확인용 장면');
 
   // 기록 화면에서 삭제하면 실제 파일이 지워진다
@@ -895,34 +509,23 @@ test('gallery lists the ComfyUI output folder and deleting removes the file', as
   const remaining = new Set((await gallery()).map((f) => f.filename));
   expect(remaining.has(created[1].filename)).toBe(false);
 });
-
 test('generation count input runs once by default and repeats with new seeds', async ({ page }) => {
   await connect(page);
   const header = page.getByRole('banner');
-  const runs = page.getByRole('spinbutton', { name: '생성 횟수' });
+  const runs = header.getByRole('spinbutton', { name: '생성 횟수' });
   await expect(runs).toHaveValue('1');
-  await expect(header.getByTestId('generate')).toHaveCount(0);
-  await expect(page.getByTestId('generate')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Seed 변경 연속 생성' })).toHaveCount(0);
-  await runs.fill('0');
-  await runs.blur();
-  await expect(runs).toHaveValue('1');
-  await runs.fill('3');
-  await expect(page.getByTestId('generate')).toHaveText('만들기');
+  await expect(header.getByTestId('workflow-generate')).toHaveText('만들기');
   const seeds: number[] = [];
   page.on('request', (r) => {
     if (r.url().endsWith('/comfy/prompt') && r.method() === 'POST')
       seeds.push(r.postDataJSON().prompt['5'].inputs.seed);
   });
-  await page.getByTestId('generate').click();
+  await runs.fill('3');
+  await generate(page).click();
   await expect.poll(() => seeds.length, { timeout: 45000 }).toBe(3);
   expect(new Set(seeds).size).toBe(3);
 });
-
-test('example default image syncs to other devices and remix fills the create form', async ({
-  page,
-  browser,
-}) => {
+test('example default image syncs to other devices', async ({ page, browser }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await connect(page);
   await page.goto('/models');
@@ -943,27 +546,13 @@ test('example default image syncs to other devices and remix fills the create fo
   ).toHaveAttribute('aria-checked', 'true');
   await other.close();
 
-  // 예시의 생성 정보를 만들기 화면으로 가져오기
+  // 예시의 생성 정보는 보기만 하고 만들기 화면으로 옮기지 않는다
   await gallery.getByRole('button', { name: '예시 이미지 1 크게 보기' }).click();
-  await page.getByRole('button', { name: '이 설정으로 만들기' }).click();
-  await expect(page).toHaveURL(/\/create$/);
-  await expect(page.getByLabel('그리고 싶은 장면', { exact: true })).toHaveValue(
-    'checkpoints studio portrait, soft key light, 85mm',
-  );
-  await expect
-    .poll(() => savedState(page, 'cm-settings'))
-    .toMatchObject({
-      seed: 777,
-      random: false,
-      width: 832,
-      height: 1216,
-      steps: 24,
-      guidance: 3.5,
-      sampler: 'euler',
-      model: 'Flux1.D/test-model.safetensors',
-    });
+  await expect(
+    page.getByRole('dialog', { name: '예시 이미지 1 / 3' }).getByText('생성 정보'),
+  ).toBeVisible();
+  await expect(page.getByRole('button', { name: '이 설정으로 만들기' })).toHaveCount(0);
 });
-
 test('old JSON sync file is imported into the database once, then the database wins', async ({
   page,
   request,
@@ -981,10 +570,8 @@ test('old JSON sync file is imported into the database once, then the database w
   expect(first.entries['cm-model-order'].value).toEqual(['UNETLoader:예전.safetensors']);
   expect(first.entries['not-an-app-key']).toBeUndefined();
 
-  // The app shows the imported value, and later edits to the old file are ignored
+  // The database keeps the imported value, and later edits to the old file are ignored
   await page.goto('/create');
-  await page.locator('summary').filter({ hasText: '프롬프트' }).click();
-  await page.locator('summary').filter({ hasText: /^LoRA/ }).click();
   await expect
     .poll(() => savedState(page, 'cm-model-order'))
     .toEqual(['UNETLoader:예전.safetensors']);
@@ -997,7 +584,6 @@ test('old JSON sync file is imported into the database once, then the database w
   expect(again.entries['cm-model-order'].value).toEqual(['UNETLoader:예전.safetensors']);
   await request.post('/comfy/userdata/comfymui-state.json', { data: {} });
 });
-
 test('model download keeps tracking after the app loses the request', async ({ page }) => {
   await connect(page);
   await page.goto('/loras');

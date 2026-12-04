@@ -1,32 +1,20 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode, type UIEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
   Box,
-  Check,
   CloudDownload,
   ExternalLink,
   Eye,
   EyeOff,
   FolderInput,
   Heart,
-  Plus,
   RefreshCw,
   ScanSearch,
   Search,
   Trash2,
-  Wand2,
   X,
 } from 'lucide-react';
 import { useStudioSelector } from '../studio';
-import {
-  assetFamily,
-  families,
-  isVideoFamily,
-  selectModel,
-  withFamilyFolders,
-  type ModelEntry,
-  type ModelFamily,
-} from '../models';
+import { assetFamily, families, withFamilyFolders, type ModelFamily } from '../models';
 import {
   addModelTags,
   deleteModelFile,
@@ -50,7 +38,6 @@ import {
   refreshModelUpdates,
   relinkModelCivitai,
   renameModelFile,
-  resolveComfyModelEntry,
   resolveComfyModelName,
   saveModelMetadata,
   scanModels,
@@ -72,8 +59,6 @@ export default function Models({ tabs }: { tabs?: ReactNode } = {}) {
   const {
     connection,
     info,
-    settings,
-    setSettings,
     familyAssignments,
     setFamilyAssignments,
     refreshModels,
@@ -85,8 +70,6 @@ export default function Models({ tabs }: { tabs?: ReactNode } = {}) {
   } = useStudioSelector((s) => ({
     connection: s.connection,
     info: s.info,
-    settings: s.settings,
-    setSettings: s.setSettings,
     familyAssignments: s.familyAssignments,
     setFamilyAssignments: s.setFamilyAssignments,
     refreshModels: s.refreshModels,
@@ -96,7 +79,6 @@ export default function Models({ tabs }: { tabs?: ReactNode } = {}) {
     cancelDownload: s.cancelDownload,
     libraryRevision: s.libraryRevision,
   }));
-  const navigate = useNavigate();
 
   const [items, setItems] = useState<ModelManagerItem[]>([]);
   const [total, setTotal] = useState<number>(0);
@@ -303,53 +285,6 @@ export default function Models({ tabs }: { tabs?: ReactNode } = {}) {
     setRelinkModelId(item.civitai?.modelId ? String(item.civitai.modelId) : '');
     setRelinkVersionId(item.civitai?.id ? String(item.civitai.id) : '');
     setRemoteVersions([]);
-  }
-
-  function applyModelToGeneration(item: ModelManagerItem, navigateAfter = false) {
-    const comfyName = resolveComfyModelName(item, info);
-    if (isSpecializedModelPath(comfyName) || isSpecializedModelPath(item.file_path)) {
-      notify('전용 워크플로 모델입니다. API 워크플로에서 사용해 주세요');
-      return;
-    }
-
-    const chosenFamily: ModelFamily =
-      (editFamily && activeModel?.file_path === item.file_path ? editFamily : null) ||
-      assetFamily('model', comfyName, familyAssignments) ||
-      inferFamilyFromModelItem(item) ||
-      settings.architecture;
-    // CivitAI lists LTX models as checkpoints, but they load as diffusion models.
-    const isCheckpoint =
-      item.sub_type === 'checkpoint' &&
-      !/\.gguf$/i.test(item.file_path || '') &&
-      !isVideoFamily(chosenFamily);
-    const preferredFamily: ModelFamily = isCheckpoint ? 'flux' : chosenFamily;
-
-    const nextAssignments = {
-      ...familyAssignments,
-      [`model:${comfyName}`]: preferredFamily,
-    };
-    setFamilyAssignments(nextAssignments);
-
-    let entry: ModelEntry | null = resolveComfyModelEntry(item, info, nextAssignments);
-    if (!entry) {
-      const isGguf = /\.gguf$/i.test(item.file_path || '');
-      entry = {
-        id: `${isGguf ? 'UnetLoaderGGUF' : isCheckpoint ? 'CheckpointLoaderSimple' : 'UNETLoader'}:${comfyName}`,
-        name: comfyName,
-        loader: isGguf ? 'UnetLoaderGGUF' : isCheckpoint ? 'CheckpointLoaderSimple' : 'UNETLoader',
-        family: preferredFamily,
-        format: isGguf ? 'GGUF' : isCheckpoint ? '체크포인트' : 'Diffusion',
-      };
-    }
-
-    setSettings((prev) => selectModel(prev, entry!, info, nextAssignments));
-    const familyLabel = families.find((f) => f.id === entry!.family)?.label || entry.family;
-    notify(`${item.model_name || item.file_name} (${familyLabel}) 모델을 선택했어요`);
-
-    if (navigateAfter) {
-      setActiveModel(null);
-      navigate('/create');
-    }
   }
 
   async function handleToggleFavorite(item: ModelManagerItem) {
@@ -911,10 +846,6 @@ export default function Models({ tabs }: { tabs?: ReactNode } = {}) {
                   ? '전용 워크플로'
                   : '미분류';
               const subTypeLabel = formatModelSubType(item);
-              const isSelected =
-                !settings.workflow &&
-                settings.model.replaceAll('\\', '/').toLowerCase() ===
-                  comfyName.replaceAll('\\', '/').toLowerCase();
               const blurred = item.preview_nsfw_level >= 4 && !showNsfw;
 
               return (
@@ -1022,21 +953,8 @@ export default function Models({ tabs }: { tabs?: ReactNode } = {}) {
                   <div data-ui-audit-row className="mt-4 flex items-center justify-between gap-2">
                     <button
                       type="button"
-                      disabled={specialized}
-                      onClick={() => applyModelToGeneration(item, false)}
-                      className={
-                        isSelected || specialized ? 'btn-secondary flex-1' : 'btn-primary flex-1'
-                      }
-                    >
-                      {isSelected ? <Check size={15} /> : <Plus size={15} />}
-                      <span>
-                        {specialized ? '전용 워크플로' : isSelected ? '선택됨' : '생성 적용'}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
                       onClick={() => openDetail(item)}
-                      className="btn-secondary"
+                      className="btn-secondary flex-1"
                     >
                       상세
                     </button>
@@ -1083,15 +1001,6 @@ export default function Models({ tabs }: { tabs?: ReactNode } = {}) {
                 className="btn-secondary"
               >
                 메타데이터 저장
-              </button>
-              <button
-                type="button"
-                disabled={isSpecializedModelPath(activeModel.file_path)}
-                onClick={() => applyModelToGeneration(activeModel, true)}
-                className="btn-primary"
-              >
-                <Wand2 size={15} />
-                적용 후 생성 화면으로
               </button>
             </>
           ) : undefined

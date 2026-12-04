@@ -1,28 +1,21 @@
 import { useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Box, Layers2, SlidersHorizontal, type LucideIcon } from 'lucide-react';
+import { Box, Layers2, type LucideIcon } from 'lucide-react';
 import Models from './Models';
 import Loras from './Loras';
-import Profiles from './Profiles';
 
-type LibraryTab = 'checkpoints' | 'lora' | 'profiles';
+type LibraryTab = 'checkpoints' | 'lora';
 
 const TABS: { id: LibraryTab; label: string; icon: LucideIcon }[] = [
   { id: 'checkpoints', label: 'Checkpoints', icon: Box },
   { id: 'lora', label: 'LoRA', icon: Layers2 },
-  { id: 'profiles', label: '프로필', icon: SlidersHorizontal },
 ];
 
 // The 모델 menu holds both libraries. The active tab lives in `?tab=` so links,
 // reloads and the browser back button keep the same list.
 export default function ModelLibrary() {
   const [params, setParams] = useSearchParams();
-  const tab: LibraryTab =
-    params.get('tab') === 'profiles'
-      ? 'profiles'
-      : params.get('tab') === 'lora'
-        ? 'lora'
-        : 'checkpoints';
+  const tab: LibraryTab = params.get('tab') === 'lora' ? 'lora' : 'checkpoints';
   // The tab list lives inside the library screen, which is replaced on a switch, so the
   // focused tab is unmounted. Focus moves to the new tab once it has rendered.
   const refocus = useRef(false);
@@ -93,9 +86,7 @@ export default function ModelLibrary() {
       aria-labelledby={`model-library-tab-${tab}`}
       className="flex h-full min-h-0 flex-col"
     >
-      {tab === 'profiles' ? (
-        <Profiles tabs={tabList} />
-      ) : tab === 'lora' ? (
+      {tab === 'lora' ? (
         <Loras key="lora" tabs={tabList} />
       ) : (
         <Models key="checkpoints" tabs={tabList} />

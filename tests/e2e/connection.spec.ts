@@ -34,7 +34,10 @@ test('cold and cached connections are usable within one second; resume keeps the
   expect(Date.now() - resumed).toBeLessThan(1000);
   expect(sockets).toBe(connectedSockets);
   await page.getByRole('link', { name: '만들기', exact: true }).last().click();
-  await expect(page.getByTestId('generate')).toBeEnabled();
+  await page
+    .getByRole('combobox', { name: 'ComfyUI 워크플로' })
+    .selectOption({ label: 'Text to Image' });
+  await expect(page.getByTestId('workflow-generate')).toBeEnabled();
 });
 
 test('a saved schema cannot report a disconnected backend as connected', async ({ page }) => {

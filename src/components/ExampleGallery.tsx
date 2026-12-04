@@ -9,7 +9,6 @@ import {
   Info,
   LoaderCircle,
   Play,
-  Wand2,
   X,
 } from 'lucide-react';
 import { useStudio } from '../studio';
@@ -21,9 +20,6 @@ import {
   type ExampleKind,
 } from '../lora-manager';
 import { canBecomeDefault, useExampleImages } from '../example-images';
-import { options } from '../domain';
-import { remixSettings } from '../remix';
-import { useNavigate } from 'react-router-dom';
 import { isTopModal, popModal, pushModal } from './Modal/modalStack.js';
 import { IconButton } from './ui';
 
@@ -285,8 +281,7 @@ function ExampleViewer({
   hidden: (i: number) => boolean;
   reveal: (i: number) => void;
 }) {
-  const { connection, info, settings, setSettings, notify } = useStudio();
-  const navigate = useNavigate();
+  const { connection } = useStudio();
   const id = useId();
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const [zIndex, setZIndex] = useState<number | null>(null);
@@ -296,24 +291,6 @@ function ExampleViewer({
   const go = (dir: 1 | -1) => onIndex((index + dir + images.length) % images.length);
   const latest = useRef({ go, onClose });
   latest.current = { go, onClose };
-  // Bring this example's prompt, Seed, size and sampling values into the create form.
-  function remix() {
-    const { settings: next, applied } = remixSettings(
-      settings,
-      image.meta,
-      { width: image.width, height: image.height },
-      {
-        samplers: options(info, 'KSampler', 'sampler_name'),
-        schedulers: options(info, 'KSampler', 'scheduler'),
-      },
-    );
-    if (!applied.length) return;
-    setSettings(next);
-    notify(`예시의 ${applied.join(', ')} 값을 가져왔어요 | 모델과 LoRA는 지금 설정을 사용해요`);
-    onClose();
-    navigate('/create');
-  }
-
   // Join the shared modal stack so Escape closes this viewer before the detail modal.
   useEffect(() => {
     setZIndex(pushModal(id));
@@ -420,12 +397,7 @@ function ExampleViewer({
         aria-label="생성 정보"
         className="max-h-[42dvh] shrink-0 overflow-y-auto bg-white p-4 lg:max-h-none lg:w-[360px]"
       >
-        <GenerationData
-          meta={image.meta}
-          width={image.width}
-          height={image.height}
-          onRemix={remix}
-        />
+        <GenerationData meta={image.meta} width={image.width} height={image.height} />
       </aside>
     </div>,
     document.body,
@@ -436,12 +408,10 @@ function GenerationData({
   meta,
   width,
   height,
-  onRemix,
 }: {
   meta?: CivitaiImageMeta | null;
   width?: number;
   height?: number;
-  onRemix: () => void;
 }) {
   const rows = metaRows(meta, width, height);
   const resources = metaResources(meta);
@@ -449,14 +419,7 @@ function GenerationData({
   const negative = text(meta?.negativePrompt);
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold">생성 정보</h3>
-        {prompt && (
-          <button type="button" className="btn-primary" onClick={onRemix}>
-            <Wand2 size={14} aria-hidden="true" />이 설정으로 만들기
-          </button>
-        )}
-      </div>
+      <h3 className="text-sm font-semibold">생성 정보</h3>
       {!prompt && !negative && rows.length <= 1 && !resources.length && (
         <p className="rounded-lg bg-paper p-3 text-xs leading-relaxed text-muted">
           이 이미지에는 작성자가 남긴 생성 정보가 없어요

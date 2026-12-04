@@ -10,17 +10,25 @@ import {
 } from '../storage';
 
 const names: Record<string, string> = {
-  'cm-settings': '생성 설정',
-  'cm-default-prompts': '기본 프롬프트',
-  'cm-prompt-assemble': '프롬프트 조합',
+  'cm-workflow-path': '선택한 워크플로',
+  'cm-workflow-inputs': '워크플로 입력',
   'cm-connection': '서버 연결',
   'cm-asset-families': '모델 분류',
-  'cm-prompt-assemble-selected': '선택한 프롬프트 조합',
-  'cm-model-order': '모델 정렬',
   'cm-example-defaults': '모델 대표 이미지',
-  'cm-scenarios': '시나리오',
   'cm-text-encoder': 'AI 텍스트 모델',
 };
+
+// The entered text values of each workflow, such as its prompts.
+function workflowTexts(value: Record<string, unknown>) {
+  return Object.entries(value).flatMap(([path, inputs]) => {
+    const values = (inputs as { values?: unknown } | null)?.values;
+    if (!values || typeof values !== 'object') return [];
+    const texts = Object.values(values).filter(
+      (v): v is string => typeof v === 'string' && Boolean(v.trim()),
+    );
+    return texts.length ? [{ path: path.replace(/\.json$/i, ''), texts }] : [];
+  });
+}
 
 function VersionPreview({ value }: { value: unknown }) {
   if (Array.isArray(value)) {
@@ -40,6 +48,22 @@ function VersionPreview({ value }: { value: unknown }) {
   }
   if (value && typeof value === 'object') {
     const settings = value as Record<string, unknown>;
+    const workflows = workflowTexts(settings);
+    if (workflows.length)
+      return (
+        <div className="mt-2 flex flex-col gap-1.5 text-xs leading-relaxed text-muted">
+          {workflows.map(({ path, texts }) => (
+            <div key={path} className="min-w-0">
+              <p className="break-all font-medium text-ink">{path}</p>
+              {texts.map((text, i) => (
+                <p key={i} className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  {text}
+                </p>
+              ))}
+            </div>
+          ))}
+        </div>
+      );
     return (
       <div className="mt-2 flex flex-col gap-1 text-xs leading-relaxed text-muted">
         {typeof settings.positive === 'string' && (

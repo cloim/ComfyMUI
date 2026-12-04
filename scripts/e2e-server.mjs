@@ -487,6 +487,14 @@ const workflowFiles = {
       [9, 6, 0, 7, 0, 'IMAGE'],
     ],
   },
+  // A workflow that starts from an image, such as an upscale.
+  'Mock/Upscale.json': {
+    nodes: [
+      { id: 1, type: 'LoadImage', widgets_values: ['example.png', 'image'] },
+      { id: 7, type: 'SaveImage', inputs: [{ name: 'images', link: 1 }], widgets_values: ['up'] },
+    ],
+    links: [[1, 1, 0, 7, 0, 'IMAGE']],
+  },
   'Custom node.json': {
     nodes: [
       { id: 1, type: 'FancyUpscaler', title: 'Fancy' },

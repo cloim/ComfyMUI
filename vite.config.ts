@@ -3,11 +3,10 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { resolve, join, dirname } from 'node:path';
+import { resolve } from 'node:path';
 import { openStateDb } from './state-db.mjs';
 import { stateApi, sameStateOrigin, stateApiMiddleware, SHARED_API_PATH } from './state-api.mjs';
 import { objectInfoMiddleware } from './object-info.mjs';
-import { automaticProfileService } from './auto-profiles.mjs';
 // With STATE_URL the dev server uses the shared state server (see server.mjs) instead of
 // its own database, so it shows the same state and history as the Docker app.
 const stateUrl = process.env.STATE_URL?.replace(/\/+$/, '') || '';
@@ -23,10 +22,8 @@ export default defineConfig({
           server.middlewares.use(objectInfoMiddleware(upstream, { prewarm: true }));
           return;
         }
-        let database: ReturnType<typeof openStateDb> | undefined;
         if (process.env.STATE_TEST_SOURCE !== '1') {
           const db = openStateDb(process.env.STATE_DB || resolve('data/comfymui.db'));
-          database = db;
           const api = stateApi(db, { upstream, sameOrigin: sameStateOrigin });
           server.middlewares.use(stateApiMiddleware(api));
           server.httpServer?.once('close', () => {
@@ -34,18 +31,7 @@ export default defineConfig({
             db.close();
           });
         }
-        const automaticProfiles = automaticProfileService(upstream, {
-          database,
-          enabled: process.env.STATE_TEST_RESET !== '1',
-          cacheDir: join(
-            dirname(process.env.STATE_DB || resolve('data/comfymui.db')),
-            'generation-profiles',
-          ),
-        });
-        server.middlewares.use(automaticProfiles.middleware);
-        server.middlewares.use(
-          objectInfoMiddleware(upstream, { prewarm: true, onInfo: automaticProfiles.observe }),
-        );
+        server.middlewares.use(objectInfoMiddleware(upstream, { prewarm: true }));
         server.middlewares.use(async (req, res, next) => {
           const url = new URL(req.url || '', 'http://localhost');
           if (url.pathname !== '/comfy/thumb' && url.pathname !== '/comfy-thumb') {

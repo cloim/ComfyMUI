@@ -1,5 +1,4 @@
 import { request } from './api';
-import { inferFamily, ltxBaseFamily, type ModelFamily } from './models';
 
 export type LoraCivitaiMeta = {
   id?: number;
@@ -220,23 +219,6 @@ export function civitaiAirProblem(input: string, target: 'lora' | 'model'): stri
   return '';
 }
 
-export function inferFamilyFromLoraItem(
-  item: Pick<LoraItem, 'base_model' | 'folder' | 'file_name' | 'file_path'>,
-): ModelFamily | null {
-  const bm = (item.base_model || '').toLowerCase();
-  const registered = inferFamily(bm);
-  if (registered) return registered;
-  const ltx = ltxBaseFamily(bm);
-  if (ltx) return ltx;
-  if (bm.includes('krea')) return 'krea2';
-  if (bm.includes('moss')) return 'moss';
-  if (bm.includes('qwen')) return 'qwen21';
-  if (bm.includes('flux')) return 'flux';
-
-  const combined = `${item.folder || ''}/${item.file_name || ''} ${item.file_path || ''}`;
-  return inferFamily(combined);
-}
-
 export function resolveComfyLoraName(
   item: Pick<LoraItem, 'folder' | 'file_name' | 'file_path'>,
   comfyLoraNames: string[],
@@ -332,42 +314,6 @@ export function matchLoraItem(
   }
 
   return null;
-}
-
-export function extractLoraTriggerWords(
-  loraName: string,
-  items: LoraItem[],
-  comfyLoraNames: string[] = [],
-): string[] {
-  const item = matchLoraItem(loraName, items, comfyLoraNames);
-  if (item?.civitai?.trainedWords && item.civitai.trainedWords.length > 0) {
-    const words = item.civitai.trainedWords.map((w) => w.trim()).filter(Boolean);
-    if (words.length > 0) return words;
-  }
-  if (item?.model_name?.trim()) {
-    return [item.model_name.trim()];
-  }
-  const cleanName = loraName
-    .replaceAll('\\', '/')
-    .split('/')
-    .pop()
-    ?.replace(/\.[^/.]+$/, '')
-    ?.trim();
-  return cleanName ? [cleanName] : [];
-}
-
-export function appendTriggerWords(currentPrompt: string, words: string[]): string {
-  const cleanWords = words.map((w) => w.trim()).filter(Boolean);
-  if (cleanWords.length === 0) return currentPrompt;
-
-  const existingLower = currentPrompt.toLowerCase();
-  const toAdd = cleanWords.filter((w) => !existingLower.includes(w.toLowerCase()));
-  if (toAdd.length === 0) return currentPrompt;
-
-  const trimmed = currentPrompt.trim();
-  if (!trimmed) return toAdd.join(', ');
-  const sep = trimmed.endsWith(',') ? ' ' : ', ';
-  return `${trimmed}${sep}${toAdd.join(', ')}`;
 }
 
 export function loraPreviewUrl(base: string, previewUrl?: string): string {

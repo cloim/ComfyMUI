@@ -20,10 +20,9 @@ import {
 } from 'lucide-react';
 import { useStudioSelector } from '../studio';
 import { options } from '../domain';
-import { assetFamily, withFamilyFolders, type ModelFamily } from '../models';
+import { withFamilyFolders } from '../models';
 import {
   addLoraTags,
-  appendTriggerWords,
   deleteLoraFile,
   fetchCivitaiModelVersions,
   fetchCivitaiVersionById,
@@ -34,7 +33,6 @@ import {
   fetchLoraRoots,
   fetchLoraTopTags,
   formatBytes,
-  inferFamilyFromLoraItem,
   isVideoPreview,
   loraPreviewUrl,
   moveLoraFile,
@@ -66,10 +64,8 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
   const {
     connection,
     info,
-    settings,
-    setSettings,
-    familyAssignments,
-    setFamilyAssignments,
+    workflowLoras,
+    addWorkflowLora,
     refreshModels,
     notify,
     downloads,
@@ -79,10 +75,8 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
   } = useStudioSelector((s) => ({
     connection: s.connection,
     info: s.info,
-    settings: s.settings,
-    setSettings: s.setSettings,
-    familyAssignments: s.familyAssignments,
-    setFamilyAssignments: s.setFamilyAssignments,
+    workflowLoras: s.workflowInputs[s.workflowPath]?.loras,
+    addWorkflowLora: s.addWorkflowLora,
     refreshModels: s.refreshModels,
     notify: s.notify,
     downloads: s.downloads,
@@ -301,71 +295,13 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
     setRemoteVersions([]);
   }
 
-  function ensureLoraCompatibleWithFamily(comfyName: string, item: LoraItem): ModelFamily {
-    const inferred = inferFamilyFromLoraItem(item) || settings.architecture;
-    const currentAssigned = assetFamily('lora', comfyName, familyAssignments);
-    const targetFamily = currentAssigned || inferred;
-    if (targetFamily && assetFamily('lora', comfyName, familyAssignments) !== targetFamily) {
-      setFamilyAssignments((prev) => ({
-        ...prev,
-        [`lora:${comfyName}`]: targetFamily,
-      }));
-    }
-    return targetFamily;
-  }
-
-  function applyLoraToGeneration(item: LoraItem, navigateAfter = false) {
+  // Adds the LoRA after the LoRA of the workflow chosen on the create screen.
+  function addLoraToWorkflow(item: LoraItem, navigateAfter = false) {
     const comfyName = resolveComfyLoraName(item, comfyLoraNames);
-    const targetFamily = ensureLoraCompatibleWithFamily(comfyName, item);
-    if (targetFamily !== settings.architecture) {
-      setFamilyAssignments((prev) => ({
-        ...prev,
-        [`lora:${comfyName}`]: settings.architecture,
-      }));
-    }
-
-    const tips = parseUsageTips(item.usage_tips);
-    const recommendedStrength = tips.strength ?? 0.8;
-    const recommendedClip = tips.clipStrength ?? recommendedStrength;
-    const trainedWords = item.civitai?.trainedWords || [];
-
-    const alreadyAdded = settings.loras.some((l) => l.name === comfyName);
-    setSettings((prev) => {
-      const nextLoras = alreadyAdded
-        ? prev.loras.map((l) =>
-            l.name === comfyName ? { ...l, model: recommendedStrength, clip: recommendedClip } : l,
-          )
-        : [
-            ...prev.loras,
-            {
-              name: comfyName,
-              model: recommendedStrength,
-              clip: recommendedClip,
-            },
-          ];
-      const nextPositive =
-        trainedWords.length > 0 ? appendTriggerWords(prev.positive, trainedWords) : prev.positive;
-      return {
-        ...prev,
-        loras: nextLoras,
-        positive: nextPositive,
-      };
-    });
-
-    notify(`${item.model_name || item.file_name} LoRA를 강도 ${recommendedStrength}로 적용했어요`);
-    if (navigateAfter) {
-      setActiveLora(null);
-      navigate('/create');
-    }
-  }
-
-  function handleAddTriggerWords(words: string[]) {
-    if (!words.length) return;
-    setSettings((prev) => ({
-      ...prev,
-      positive: appendTriggerWords(prev.positive, words),
-    }));
-    notify('트리거 워드를 생성 프롬프트에 추가했어요');
+    const strength = parseUsageTips(item.usage_tips).strength ?? 0.8;
+    if (!addWorkflowLora(comfyName, strength) || !navigateAfter) return;
+    setActiveLora(null);
+    navigate('/create');
   }
 
   async function handleCopyText(text: string, label: string) {
@@ -924,7 +860,7 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
               const tips = parseUsageTips(item.usage_tips);
               const trainedWords = item.civitai?.trainedWords || [];
               const comfyName = resolveComfyLoraName(item, comfyLoraNames);
-              const isApplied = settings.loras.some((l) => l.name === comfyName);
+              const isApplied = (workflowLoras || []).some((l) => l.name === comfyName);
               const blurred = item.preview_nsfw_level >= 4 && !showNsfw;
 
               return (
@@ -1027,11 +963,11 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
                   <div data-ui-audit-row className="mt-4 flex items-center justify-between gap-2">
                     <button
                       type="button"
-                      onClick={() => applyLoraToGeneration(item, false)}
+                      onClick={() => addLoraToWorkflow(item, false)}
                       className={isApplied ? 'btn-secondary flex-1' : 'btn-primary flex-1'}
                     >
                       {isApplied ? <Check size={15} /> : <Plus size={15} />}
-                      <span>{isApplied ? '적용됨' : '생성 적용'}</span>
+                      <span>{isApplied ? '추가됨' : '워크플로에 추가'}</span>
                     </button>
                     <button
                       type="button"
@@ -1086,11 +1022,11 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
               </button>
               <button
                 type="button"
-                onClick={() => applyLoraToGeneration(activeLora, true)}
+                onClick={() => addLoraToWorkflow(activeLora, true)}
                 className="btn-primary"
               >
                 <Wand2 size={15} />
-                적용 후 생성 화면으로
+                워크플로에 추가하고 만들기로
               </button>
             </>
           ) : undefined
@@ -1152,15 +1088,6 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
                         <Copy size={13} />
                         복사
                       </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleAddTriggerWords(activeLora.civitai?.trainedWords || [])
-                        }
-                        className="text-xs font-semibold text-olive"
-                      >
-                        프롬프트에 전체 추가
-                      </button>
                     </div>
                   ) : null}
                 </div>
@@ -1170,10 +1097,11 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
                       <button
                         key={w}
                         type="button"
-                        onClick={() => handleAddTriggerWords([w])}
+                        title="트리거 워드 복사"
+                        onClick={() => void handleCopyText(w, '트리거 워드')}
                         className="rounded-lg border border-line bg-white px-2.5 py-1 text-xs text-ink hover:bg-stone"
                       >
-                        + {w}
+                        {w}
                       </button>
                     ))}
                   </div>

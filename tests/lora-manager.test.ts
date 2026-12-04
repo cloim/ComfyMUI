@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  appendTriggerWords,
-  extractLoraTriggerWords,
   formatBytes,
-  inferFamilyFromLoraItem,
   isVideoPreview,
   loraPreviewUrl,
   matchLoraItem,
@@ -74,33 +71,6 @@ describe('LoRA Manager domain helpers', () => {
     );
   });
 
-  it('infers ComfyMUI family from LoRA base_model and path', () => {
-    expect(
-      inferFamilyFromLoraItem({
-        base_model: 'Flux.1 D',
-        folder: 'commons',
-        file_name: 'detail',
-        file_path: 'E:/ComfyUI/models/loras/commons/detail.safetensors',
-      }),
-    ).toBe('flux');
-    expect(
-      inferFamilyFromLoraItem({
-        base_model: 'Krea2',
-        folder: 'Krea2',
-        file_name: 'style',
-        file_path: 'E:/ComfyUI/models/loras/Krea2/style.safetensors',
-      }),
-    ).toBe('krea2');
-    expect(
-      inferFamilyFromLoraItem({
-        base_model: 'Qwen',
-        folder: 'Qwen',
-        file_name: 'portrait',
-        file_path: 'E:/ComfyUI/models/loras/Qwen/portrait.safetensors',
-      }),
-    ).toBe('qwen21');
-  });
-
   it('resolves LoRA Manager item to ComfyUI LoraLoader option string', () => {
     const comfyList = ['Flux1.D\\illust\\simple_drawing.safetensors', 'Krea2/style.safetensors'];
     expect(
@@ -113,12 +83,6 @@ describe('LoRA Manager domain helpers', () => {
         comfyList,
       ),
     ).toBe('Flux1.D\\illust\\simple_drawing.safetensors');
-  });
-
-  it('appends trigger words without duplicating existing prompt keywords', () => {
-    const initial = 'a portrait of a woman, soft studio glow';
-    const next = appendTriggerWords(initial, ['soft studio glow', 'skin detail']);
-    expect(next).toBe('a portrait of a woman, soft studio glow, skin detail');
   });
 
   it('formats preview URLs and bytes accurately', () => {
@@ -179,40 +143,6 @@ describe('LoRA Manager domain helpers', () => {
     expect(matchLoraItem('makinaflux_gominsi_v1.0', mockLoras)).toBe(mockLoras[1]);
     expect(matchLoraItem('Flux1.D/FLUX.1-Turbo-Alpha.safetensors', mockLoras)).toBe(mockLoras[0]);
     expect(matchLoraItem('unknown_lora', mockLoras)).toBeNull();
-  });
-
-  it('extracts trigger words from matched LoraItem or falls back cleanly', () => {
-    const mockLoras: LoraItem[] = [
-      {
-        model_name: 'Custom Model',
-        file_name: 'custom_lora',
-        folder: '',
-        file_path: '/models/custom_lora.safetensors',
-        preview_url: '',
-        preview_nsfw_level: 0,
-        base_model: 'Flux.1 D',
-        sha256: '111',
-        file_size: 100,
-        modified: 100,
-        tags: [],
-        from_civitai: true,
-        usage_tips: '{}',
-        notes: '',
-        favorite: false,
-        update_available: false,
-        civitai: {
-          trainedWords: ['trigger1', 'trigger2'],
-        },
-      },
-    ];
-
-    expect(extractLoraTriggerWords('custom_lora.safetensors', mockLoras)).toEqual([
-      'trigger1',
-      'trigger2',
-    ]);
-    expect(extractLoraTriggerWords('SubFolder/unmatched_lora_v2.safetensors', [])).toEqual([
-      'unmatched_lora_v2',
-    ]);
   });
 
   it('sorts lora items by base_model, then model_name ascending', () => {

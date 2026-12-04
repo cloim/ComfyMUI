@@ -47,7 +47,6 @@ export default function Gallery() {
     gallery,
     refreshGallery,
     galleryJob,
-    defaultPrompts,
   } = useStudio();
   const fileJobs = useMemo(() => {
     const byPath = new Map<string, Job>();
@@ -60,9 +59,15 @@ export default function Gallery() {
     }
     return (
       gallery?.files.map((file) => {
-        const indexed = galleryJob(file, defaultPrompts.negative);
+        const indexed = galleryJob(file, '');
         const local = byPath.get(galleryKey(file));
-        if (!local || file.settings?.originalIntent || !local.settings.createTask) return indexed;
+        // The local record of a workflow run also keeps the graph it ran.
+        if (
+          !local ||
+          file.settings?.originalIntent ||
+          !(local.settings.createTask || local.settings.workflowName)
+        )
+          return indexed;
         const match = file.requestToken
           ? file.requestToken === (local.requestToken || local.id)
           : file.mtime >= (local.startedAt ?? local.createdAt) - 5000 &&
@@ -70,7 +75,7 @@ export default function Gallery() {
         return match ? { ...indexed, settings: local.settings } : indexed;
       }) || []
     );
-  }, [gallery, galleryJob, defaultPrompts.negative, localJobs]);
+  }, [gallery, galleryJob, localJobs]);
   const writtenTimes = useMemo(() => {
     const times = new Map<string, number>();
     for (const file of gallery?.files || []) {
@@ -583,7 +588,8 @@ export default function Gallery() {
                         </div>
                         <p className="mt-1 truncate text-2xs text-muted">
                           {new Date(j.createdAt).toLocaleDateString('ko-KR')} |{' '}
-                          {j.settings.architecture}
+                          {j.settings.workflowName?.replace(/\.json$/i, '') ||
+                            j.settings.architecture}
                         </p>
                       </div>
                       {!isSelecting && (

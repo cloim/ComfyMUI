@@ -10,29 +10,37 @@ async function connect(page: Page) {
   await page.getByRole('button', { name: '저장하고 연결 확인' }).click();
   await expect(page.getByText('서버에 연결했어요')).toBeVisible();
   await page.goto('/create');
-  await page.locator('summary').filter({ hasText: '프롬프트' }).click();
+  await page
+    .getByRole('combobox', { name: 'ComfyUI 워크플로' })
+    .selectOption({ label: 'Text to Image' });
+  await page.getByRole('button', { name: '프롬프트 직접 쓰기' }).click();
   await page.evaluate(() => document.fonts.ready);
-  await expect(page.getByRole('combobox', { name: '모델', exact: true })).not.toHaveValue('');
-  await expect(page.getByTestId('generate')).toBeEnabled();
+  await expect(page.getByTestId('workflow-generate')).toBeEnabled();
 }
+const prompt = (page: Page) => page.getByRole('textbox', { name: 'Scene', exact: true });
 
-test('memory recovery previews a lower pixel budget before retrying', async ({ page }) => {
+test('memory recovery shrinks the workflow sizes before retrying with the same seed', async ({
+  page,
+}) => {
   await connect(page);
-  await page.getByLabel('그리고 싶은 장면', { exact: true }).fill('execution-error portrait');
-  await page.getByTestId('generate').click();
+  await prompt(page).fill('execution-error portrait');
+  const first = page.waitForRequest(
+    (req) => req.url().endsWith('/comfy/prompt') && req.method() === 'POST',
+  );
+  await page.getByTestId('workflow-generate').click();
+  const original = (await first).postDataJSON().prompt;
   await expect(page.getByText('mock out of memory', { exact: true })).toBeVisible();
-  const original = await savedState(page, 'cm-jobs').then((value) => value[0].settings);
-  await page.getByRole('button', { name: '해상도 낮춰 재시도', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: '해상도 낮춰 재시도' });
+  await page.getByRole('button', { name: '크기 줄여 재시도', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '크기 줄여 재시도' });
   await expect(dialog).toContainText('Seed와 프롬프트는 유지');
   const nextRequest = page.waitForRequest(
     (req) => req.url().endsWith('/comfy/prompt') && req.method() === 'POST',
   );
   await dialog.getByRole('button', { name: '확인하고 생성', exact: true }).click();
-  const settings = (await nextRequest).postDataJSON().extra_data.extra_pnginfo.comfymui;
-  expect(settings.width * settings.height).toBeLessThan(original.width * original.height);
-  expect(settings.seed).toBe(original.seed);
-  expect(settings.batch).toBe(1);
+  const retry = (await nextRequest).postDataJSON().prompt;
+  expect(retry['4'].inputs).toMatchObject({ width: 384, height: 576 });
+  expect(retry['5'].inputs.seed).toBe(original['5'].inputs.seed);
+  expect(retry['2'].inputs.text).toBe('execution-error portrait');
 });
 
 test('a lost submission response resumes the existing server job without another POST', async ({
@@ -53,8 +61,8 @@ test('a lost submission response resumes the existing server job without another
     },
     { times: 1 },
   );
-  await page.getByLabel('그리고 싶은 장면', { exact: true }).fill('slow response-loss test');
-  await page.getByTestId('generate').click();
+  await prompt(page).fill('slow response-loss test');
+  await page.getByTestId('workflow-generate').click();
   await page.getByRole('button', { name: '서버 작업 확인', exact: true }).click();
   await expect.poll(() => savedState(page, 'cm-jobs').then((value) => value[0].id)).toBe(serverId);
   expect(posts).toBe(1);
@@ -79,23 +87,23 @@ test('progress bursts coalesce history saves while preserving editable prompt fo
   });
   await connect(page);
   await expect.poll(() => Boolean(socket)).toBe(true);
-  await page.getByLabel('그리고 싶은 장면', { exact: true }).fill('slow controlled progress');
-  await page.getByTestId('generate').click();
+  await prompt(page).fill('slow controlled progress');
+  await page.getByTestId('workflow-generate').click();
   const job = await savedState(page, 'cm-jobs').then((value) => value[0]);
   socket!.send(JSON.stringify({ type: 'execution_start', data: { prompt_id: job.id } }));
   await expect(page.getByText('모델 준비', { exact: true })).toBeVisible();
   historyWrites = 0;
-  const prompt = page.getByLabel('그리고 싶은 장면', { exact: true });
-  await prompt.focus();
+  const field = prompt(page);
+  await field.focus();
   for (let value = 1; value <= 50; value++)
     socket!.send(
       JSON.stringify({ type: 'progress', data: { prompt_id: job.id, value, max: 100 } }),
     );
   await expect(page.getByText('50%', { exact: true })).toBeVisible();
-  await expect(prompt).toBeFocused();
-  await prompt.press('End');
-  await prompt.pressSequentially(' editable');
-  await expect(prompt).toHaveValue('slow controlled progress editable');
+  await expect(field).toBeFocused();
+  await field.press('End');
+  await field.pressSequentially(' editable');
+  await expect(field).toHaveValue('slow controlled progress editable');
   await expect.poll(() => savedState(page, 'cm-jobs').then((value) => value[0].progress)).toBe(50);
   expect(historyWrites).toBeLessThanOrEqual(3);
 });
@@ -126,8 +134,8 @@ test('a completed submission with a lost response is recovered from its saved PN
   await page.route('**/comfy/queue', (route) =>
     route.fulfill({ json: { queue_running: [], queue_pending: [] } }),
   );
-  await page.getByLabel('그리고 싶은 장면', { exact: true }).fill('completed response-loss test');
-  await page.getByTestId('generate').click();
+  await prompt(page).fill('completed response-loss test');
+  await page.getByTestId('workflow-generate').click();
   await page.getByRole('button', { name: '서버 작업 확인', exact: true }).click();
   await expect(page.getByText('생성 완료', { exact: true })).toBeVisible();
   const recovered = await savedState(page, 'cm-jobs').then((value) => value[0]);
@@ -151,8 +159,8 @@ test('power saving is the default and explicit power options persist', async ({ 
   await expect(screen).toBeDisabled();
   await expect(audio).toBeDisabled();
   await connect(page);
-  await page.getByLabel('그리고 싶은 장면', { exact: true }).fill('slow power-policy check');
-  await page.getByTestId('generate').click();
+  await prompt(page).fill('slow power-policy check');
+  await page.getByTestId('workflow-generate').click();
   await expect(page.getByText('서버 대기', { exact: true })).toBeVisible();
   expect(await page.evaluate(() => (window as any).audioStarts)).toBe(0);
   await page.goto('/settings?tab=app');

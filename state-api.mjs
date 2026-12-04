@@ -4,9 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { STATE_KEY } from './state-db.mjs';
 
 // Routes the shared state server (STATE_URL) answers for every app server: saved state,
-// attachments, generation profiles, the ComfyUI output history and its thumbnails.
+// attachments, the ComfyUI output history and its thumbnails.
 export const SHARED_API_PATH =
-  /^\/(?:api\/(?:state|attachments|generation-profiles|gallery|outputs)|comfy\/thumb|comfy-thumb)(?:[/?]|$)/;
+  /^\/(?:api\/(?:state|attachments|gallery|outputs)|comfy\/thumb|comfy-thumb)(?:[/?]|$)/;
 
 export function sameStateOrigin(req) {
   if (!req.headers.origin) return true;

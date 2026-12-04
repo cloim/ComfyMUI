@@ -46,6 +46,8 @@ test.beforeEach(async ({ page, request }) => {
               architecture: 'flux',
               width: 512,
               height: 768,
+              workflowName: 'Mock/Text to Image.json',
+              workflowRun: { values: { '2#text': positive }, seeds: { '5#seed': i + 100 } },
             },
           }))
           .filter((file) => !deletedFiles.has(file.filename)),
@@ -98,9 +100,14 @@ test('history arrows and keys follow filtered images and reuse the displayed set
   await dialog.getByRole('button', { name: '닫기', exact: true }).focus();
   await page.keyboard.press('ArrowRight');
   await dialog.getByRole('link', { name: '설정 재사용' }).click();
-  await expect(page.getByLabel('그리고 싶은 장면', { exact: true })).toHaveValue(
+  await expect(page.getByRole('combobox', { name: 'ComfyUI 워크플로' })).toHaveValue(
+    'Mock/Text to Image.json',
+  );
+  await page.getByText('변환된 프롬프트').click();
+  await expect(page.getByRole('textbox', { name: 'Scene 변환된 프롬프트' })).toHaveValue(
     '슬라이드 마지막 장',
   );
+  await expect(page.getByRole('spinbutton', { name: 'Seed' })).toHaveValue('102');
 });
 
 test('history without a gallery index reads the original size from image headers', async ({
@@ -159,7 +166,7 @@ test('touch swipes navigate without opening zoom, while taps and nested dialogs 
   await expect(dialog.getByRole('status')).toHaveText('1 / 3');
   // Close the viewer with its own control to retain the history modal.
   await page.getByRole('dialog').last().getByRole('button', { name: /닫기/ }).click();
-  await dialog.getByRole('button', { name: '업스케일', exact: true }).click();
+  await dialog.getByRole('button', { name: '대표 이미지 설정', exact: true }).click();
   await expect(page.getByRole('dialog')).toHaveCount(2);
   await page.keyboard.press('ArrowRight');
   await expect(dialog.getByRole('status')).toHaveText('1 / 3');

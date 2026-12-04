@@ -16,7 +16,6 @@ test.beforeEach(async ({ page, request }) => {
   await page.getByRole('button', { name: '저장하고 연결 확인' }).click();
   await expect(page.getByText('서버에 연결했어요')).toBeVisible();
   await page.goto('/create');
-  await page.getByText('워크플로', { exact: true }).click();
 });
 
 test('저장된 워크플로의 입력을 채워 실행하고 다시 열어도 입력을 유지한다', async ({ page }) => {
@@ -51,8 +50,8 @@ test('저장된 워크플로의 입력을 채워 실행하고 다시 열어도 �
   await expect
     .poll(async () => (await savedState(page, 'cm-jobs'))?.[0]?.size)
     .toEqual({ width: 768, height: 1024 });
-  // Profile-only actions would overwrite the profile settings with the workflow's.
-  await expect(page.getByRole('button', { name: '변형 생성' })).toHaveCount(0);
+  // The create screen has only the workflow runner.
+  await expect(page.getByRole('group', { name: '생성 작업' })).toHaveCount(0);
   const { auditDom } = await loadUiAudit();
   for (const width of [325, 390, 1440]) {
     await page.setViewportSize({ width, height: 900 });
@@ -71,10 +70,75 @@ test('저장된 워크플로의 입력을 채워 실행하고 다시 열어도 �
     'a lighthouse at dusk',
   );
   await expect(page.getByRole('spinbutton', { name: 'Seed' })).toHaveValue('7');
-  // Switching back shows the profile screen again.
-  await page.getByText('새 이미지', { exact: true }).click();
-  await expect(page.getByRole('combobox', { name: '모델', exact: true })).toBeVisible();
-  await expect(workflow(page)).toHaveCount(0);
+});
+
+test('서버에서 지운 워크플로는 불러오지 않고 선택을 해제한다', async ({ page, request }) => {
+  await request.post('/api/state', {
+    data: { values: { 'cm-workflow-path': 'Gone.json' }, revisions: { 'cm-workflow-path': 0 } },
+  });
+  const requested: string[] = [];
+  page.on('request', (r) => {
+    if (r.url().includes('/userdata/workflows%2F')) requested.push(r.url());
+  });
+  await page.reload();
+  await expect(page.getByText('서버에 없는 워크플로라 선택을 해제했어요: Gone')).toBeVisible();
+  await expect(workflow(page)).toHaveValue('');
+  expect(requested).toEqual([]);
+});
+
+test('결과에서 변형을 만들고 Seed나 입력을 되돌리며 결과 이미지를 다른 워크플로에 넣는다', async ({
+  page,
+}) => {
+  await workflow(page).selectOption({ label: 'Text to Image' });
+  await page.getByRole('button', { name: '프롬프트 직접 쓰기' }).click();
+  const prompt = page.getByRole('textbox', { name: 'Scene', exact: true });
+  const seed = page.getByRole('spinbutton', { name: 'Seed' });
+  const random = page.getByRole('switch', { name: 'Seed 매번 새로 만들기' });
+  await prompt.fill('a harbor');
+  const first = page.waitForRequest(isPrompt);
+  await run(page).click();
+  const firstSeed = (await first).postDataJSON().prompt['5'].inputs.seed;
+  await expect(page.getByText('생성 완료', { exact: true })).toBeVisible({ timeout: 15000 });
+  // The record keeps what the run used, including the random seed it drew.
+  await expect
+    .poll(async () => (await savedState(page, 'cm-jobs'))?.[0]?.settings.workflowRun)
+    .toEqual({ values: { '2#text': 'a harbor' }, seeds: { '5#seed': firstSeed } });
+
+  // A variation runs the same inputs with a new seed.
+  const varied = page.waitForRequest(isPrompt);
+  await page.getByRole('button', { name: '변형 생성' }).click();
+  const variation = (await varied).postDataJSON().prompt;
+  expect(variation['2'].inputs.text).toBe('a harbor');
+  expect(variation['5'].inputs.seed).not.toBe(firstSeed);
+  const variedSeed = variation['5'].inputs.seed;
+  await expect(page.getByText('생성 완료', { exact: true })).toBeVisible({ timeout: 15000 });
+
+  // Pinning the seed keeps the current inputs; reuse restores everything the run used.
+  await prompt.fill('a changed harbor');
+  await page.getByRole('link', { name: '이 Seed 고정' }).click();
+  await expect(seed).toHaveValue(String(variedSeed));
+  await expect(random).not.toBeChecked();
+  await expect(prompt).toHaveValue('a changed harbor');
+  await prompt.fill('another harbor');
+  await page.getByRole('link', { name: '설정 재사용' }).click();
+  await expect(prompt).toHaveValue('a harbor');
+  await expect(seed).toHaveValue(String(variedSeed));
+  const again = page.waitForRequest(isPrompt);
+  await run(page).click();
+  expect((await again).postDataJSON().prompt['5'].inputs).toMatchObject({ seed: variedSeed });
+  await expect(page.getByText('생성 완료', { exact: true })).toBeVisible({ timeout: 15000 });
+
+  // The result waits until a workflow with an image input is chosen, then becomes its input.
+  await page.getByRole('link', { name: '워크플로에 넣기' }).click();
+  await expect(page.getByText('입력 이미지가 있는 워크플로를 고르면')).toBeVisible();
+  await workflow(page).selectOption({ label: 'Upscale' });
+  const image = page.getByRole('img', { name: '입력 이미지' });
+  await expect(image).toHaveAttribute('src', /type=output/);
+  await expect(page.getByText(/\[output\]$/)).toBeVisible();
+  const upscaled = page.waitForRequest(isPrompt);
+  await run(page).click();
+  expect((await upscaled).postDataJSON().prompt['1'].inputs.image).toMatch(/ \[output\]$/);
+  await expect(page.getByText('생성 완료', { exact: true })).toBeVisible({ timeout: 15000 });
 });
 
 test('한국어로 적은 내용을 프롬프트로 바꿔 실행하고 같은 내용은 다시 바꾸지 않는다', async ({
@@ -129,7 +193,7 @@ test('입력 항목을 골라 저장하고 추천 항목으로 되돌린다', as
   await workflow(page).selectOption({ label: 'Text to Image' });
   await page.getByRole('button', { name: '입력 항목 편집' }).click();
   const editor = page.getByRole('dialog', { name: '입력 항목 편집' });
-  await editor.getByRole('checkbox', { name: /KSampler · steps/ }).check();
+  await editor.getByRole('checkbox', { name: /스텝 수/ }).check();
   await editor.getByRole('checkbox', { name: /네거티브 프롬프트/ }).uncheck();
   // Steps was added last; the keyboard drag moves it to the top, the arrow swaps the size.
   const order = editor.getByRole('list', { name: '표시 순서' });
@@ -138,9 +202,9 @@ test('입력 항목을 골라 저장하고 추천 항목으로 되돌린다', as
     /너비/,
     /높이/,
     /Seed/,
-    /KSampler · steps/,
+    /스텝 수/,
   ]);
-  await order.getByRole('button', { name: 'KSampler · steps 순서 변경' }).focus();
+  await order.getByRole('button', { name: '스텝 수 순서 변경' }).focus();
   // dnd-kit moves one slot per key once the previous move has been measured.
   for (const key of ['Space', 'ArrowUp', 'ArrowUp', 'ArrowUp', 'ArrowUp', 'Space']) {
     await page.keyboard.press(key);
@@ -148,7 +212,7 @@ test('입력 항목을 골라 저장하고 추천 항목으로 되돌린다', as
   }
   await order.getByRole('button', { name: '너비 아래로' }).click();
   await expect(order.getByRole('listitem')).toHaveText([
-    /KSampler · steps/,
+    /스텝 수/,
     /Scene/,
     /높이/,
     /너비/,
@@ -158,7 +222,7 @@ test('입력 항목을 골라 저장하고 추천 항목으로 되돌린다', as
   await expect(page.getByRole('textbox', { name: '네거티브 프롬프트' })).toHaveCount(0);
   const top = async (control: ReturnType<Page['getByRole']>) => (await control.boundingBox())!.y;
   const shown = [
-    page.getByRole('spinbutton', { name: 'KSampler · steps' }),
+    page.getByRole('spinbutton', { name: '스텝 수' }),
     page.getByRole('textbox', { name: 'Scene 만들고 싶은 것' }),
     page.getByRole('spinbutton', { name: '높이' }),
     page.getByRole('spinbutton', { name: '너비' }),
@@ -167,7 +231,7 @@ test('입력 항목을 골라 저장하고 추천 항목으로 되돌린다', as
   const positions = [];
   for (const control of shown) positions.push(await top(control));
   expect(positions).toEqual([...positions].sort((a, b) => a - b));
-  await page.getByRole('spinbutton', { name: 'KSampler · steps' }).fill('12');
+  await page.getByRole('spinbutton', { name: '스텝 수' }).fill('12');
   // Saved as changes to the suggestion and an order, not as a fixed list.
   const shownIds = ['5#steps', '2#text', '4#height', '4#width', '5#seed'];
   await expect
@@ -193,7 +257,7 @@ test('입력 항목을 골라 저장하고 추천 항목으로 되돌린다', as
   await page.getByRole('button', { name: '입력 항목 편집' }).click();
   await editor.getByRole('button', { name: '추천 항목으로 되돌리기' }).click();
   await editor.getByRole('button', { name: '완료' }).click();
-  await expect(page.getByRole('spinbutton', { name: 'KSampler · steps' })).toHaveCount(0);
+  await expect(page.getByRole('spinbutton', { name: '스텝 수' })).toHaveCount(0);
   await expect(page.getByRole('textbox', { name: '네거티브 프롬프트' })).toBeVisible();
 });
 
@@ -203,10 +267,10 @@ test('스위치로 켜는 LoRA 뒤에 LoRA를 더 붙이고 스위치에 딸린 
   await workflow(page).selectOption({ label: 'LoRA switch' });
   await page.getByRole('button', { name: '입력 항목 편집' }).click();
   const editor = page.getByRole('dialog', { name: '입력 항목 편집' });
-  await editor.getByRole('checkbox', { name: /Enable LoRA · value/ }).check();
+  await editor.getByRole('checkbox', { name: /Enable LoRA/ }).check();
   await editor.getByRole('button', { name: '완료' }).click();
-  const group = page.getByRole('group', { name: 'Enable LoRA · value' });
-  const enable = group.getByRole('switch', { name: 'Enable LoRA · value' });
+  const group = page.getByRole('group', { name: 'Enable LoRA' });
+  const enable = group.getByRole('switch', { name: 'Enable LoRA' });
   await expect(enable).not.toBeChecked();
   await expect(page.getByRole('button', { name: 'LoRA 추가' })).toHaveCount(0);
 
@@ -272,7 +336,8 @@ test('서버에 없는 모델과 노드를 실행 전에 알려 준다', async (
     if (isPrompt(request)) prompts++;
   });
   await workflow(page).selectOption({ label: 'Other machine' });
-  const model = page.getByRole('combobox', { name: /Load Checkpoint|CheckpointLoaderSimple/ });
+  // The missing checkpoint shows under its readable name.
+  const model = page.getByRole('combobox', { name: '모델', exact: true });
   await expect(page.getByText('서버에 없는 값이에요. 설치된 항목을 골라 주세요')).toBeVisible();
   await run(page).click();
   await expect(page.getByText(/서버에 없는 값이 있어요/)).toBeVisible();

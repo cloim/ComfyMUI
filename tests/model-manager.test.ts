@@ -5,7 +5,6 @@ import {
   inferFamilyFromModelItem,
   isSpecializedModelPath,
   matchModelItem,
-  resolveComfyModelEntry,
   resolveComfyModelName,
   sortModelManagerItems,
   type ModelManagerItem,
@@ -95,7 +94,7 @@ describe('Model Manager domain helpers', () => {
     ).toBe('Diffusion');
   });
 
-  it('resolves model item to ComfyUI ModelEntry and respects manual family assignments', () => {
+  it('resolves a model item to its ComfyUI model name', () => {
     expect(
       resolveComfyModelName(
         {
@@ -107,25 +106,6 @@ describe('Model Manager domain helpers', () => {
         modelInfo,
       ),
     ).toBe('Flux1.D/flux-test.safetensors');
-
-    const kreaEntry = resolveComfyModelEntry(
-      {
-        base_model: 'Krea2',
-        folder: 'Krea2',
-        file_name: 'krea2-test',
-        file_path: '/data/models-view/diffusion_models/Krea2/krea2-test.safetensors',
-        sub_type: 'diffusion_model',
-      },
-      modelInfo,
-      {},
-    );
-    expect(kreaEntry).toEqual({
-      id: 'UNETLoader:Krea2/krea2-test.safetensors',
-      name: 'Krea2/krea2-test.safetensors',
-      loader: 'UNETLoader',
-      family: 'krea2',
-      format: 'Diffusion',
-    });
   });
 
   it('matches model name from job settings to ModelManagerItem', () => {

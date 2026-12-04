@@ -15,12 +15,16 @@ test('현재 생성만 취소하고 다른 작업과 재생성 기능을 유지�
   });
   try {
     await page.goto('/create');
-    await page.locator('summary').filter({ hasText: '프롬프트' }).click();
-    await page.locator('#positive').fill('hold-running own generation');
+    await page
+      .getByRole('combobox', { name: 'ComfyUI 워크플로' })
+      .selectOption({ label: 'Text to Image' });
+    await page.getByRole('button', { name: '프롬프트 직접 쓰기' }).click();
+    const prompt = page.getByRole('textbox', { name: 'Scene', exact: true });
+    await prompt.fill('hold-running own generation');
     const sent = page.waitForRequest(
       (r) => r.url().endsWith('/prompt') && Boolean(r.postDataJSON()?.prompt?.['7']),
     );
-    await page.getByTestId('generate').click();
+    await page.getByTestId('workflow-generate').click();
     const own = (await (await (await sent).response())!.json()).prompt_id;
     await expect(page.getByRole('button', { name: '생성 취소', exact: true })).toBeVisible();
     const cancelled = page.waitForRequest((r) => r.url().endsWith(`/api/jobs/${own}/cancel`));
@@ -30,8 +34,8 @@ test('현재 생성만 취소하고 다른 작업과 재생성 기능을 유지�
     const queue = await (await request.get('/comfy/queue')).json();
     expect(queue.queue_running.some((row: any[]) => row[1] === foreign)).toBe(true);
     expect(queue.queue_running.some((row: any[]) => row[1] === own)).toBe(false);
-    await page.locator('#positive').fill('a new quiet harbor');
-    await page.getByTestId('generate').click();
+    await prompt.fill('a new quiet harbor');
+    await page.getByTestId('workflow-generate').click();
     await expect(page.getByRole('link', { name: '이미지 저장', exact: true })).toBeVisible({
       timeout: 15000,
     });

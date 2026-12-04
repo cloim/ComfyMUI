@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deferredWriter, previewInterval } from '../src/performance';
-import { classifyJobError, jobStageLabel, lowerMemorySettings } from '../src/job-recovery';
-import { defaults } from '../src/domain';
+import { classifyJobError, jobStageLabel } from '../src/job-recovery';
 
 afterEach(() => vi.useRealTimers());
 describe('progress persistence and mobile power policy', () => {
@@ -48,25 +47,5 @@ describe('actionable job recovery', () => {
     expect(classifyJobError('Value not in list: model')).toBe('model');
     expect(classifyJobError('서버에 연결할 수 없습니다')).toBe('connection');
     expect(classifyJobError('unexpected exception')).toBe('unknown');
-  });
-  it('reduces the pixel budget, preserves seed/prompt and honors alignment for all families', () => {
-    for (const architecture of ['flux', 'krea2', 'moss', 'qwen21'] as const) {
-      const base = {
-        ...defaults,
-        architecture,
-        width: 1024,
-        height: 1536,
-        batch: 4,
-        seed: 123,
-        positive: 'portrait',
-      };
-      const next = lowerMemorySettings(base);
-      expect(next.width * next.height).toBeLessThan(base.width * base.height);
-      expect(next.width % (architecture === 'flux' || architecture === 'krea2' ? 16 : 32)).toBe(0);
-      expect(next.batch).toBe(1);
-      expect(next.seed).toBe(123);
-      expect(next.positive).toBe('portrait');
-      expect(base.batch).toBe(4);
-    }
   });
 });

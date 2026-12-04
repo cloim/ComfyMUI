@@ -8,6 +8,9 @@ test('mobile viewport keeps shell aligned and hides bottom nav when virtual keyb
   page,
 }) => {
   await page.goto('/create');
+  await page
+    .getByRole('combobox', { name: 'ComfyUI 워크플로' })
+    .selectOption({ label: 'Text to Image' });
 
   // 1. Viewport meta opts into resizes-content so Android keyboards resize the layout viewport.
   const viewportContent = await page.locator('meta[name="viewport"]').getAttribute('content');

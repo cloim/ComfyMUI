@@ -1,6 +1,17 @@
 import { ApiError, request } from './api';
-import type { InputSpec, ObjectInfo, Workflow } from './domain';
-import { assetFamily, type FamilyAssignments } from './models';
+import {
+  annotatedImage,
+  defaults,
+  type ExtraLora,
+  type Generation,
+  type ImageRef,
+  type InputSpec,
+  type ObjectInfo,
+  type Workflow,
+  type WorkflowRun,
+} from './domain';
+import { assetFamily, families, inferFamily, modelSources, type FamilyAssignments } from './models';
+export type { ExtraLora } from './domain';
 
 // Runs workflows saved in ComfyUI (user/default/workflows) without the ComfyUI editor.
 // The saved editor graph is converted to the API prompt here, the way the ComfyUI
@@ -559,12 +570,14 @@ export function fieldRole(source: WidgetSource, graph: Workflow): FieldRole {
     if (/negative|네거티브|부정/i.test(name)) return 'negative';
     // A LoRA trigger word is a few words joined to the prompt, typed as is.
     if (/trigger|트리거/i.test(`${name} ${source.widget}`)) return 'trigger';
-    const negative = Object.values(graph).some(
-      (node) =>
-        Array.isArray(node.inputs.negative) &&
-        source.targets.includes(String(node.inputs.negative[0])),
-    );
-    return negative ? 'negative' : 'prompt';
+    if (/negative/i.test(source.widget)) return 'negative';
+    // An encoder that gives both conditionings (Qwen Image 2.1) holds the prompt.
+    const feeds = (key: string) =>
+      Object.values(graph).some(
+        (node) =>
+          Array.isArray(node.inputs[key]) && source.targets.includes(String(node.inputs[key][0])),
+      );
+    return feeds('negative') && !feeds('positive') ? 'negative' : 'prompt';
   }
   if (
     !source.widget.includes('.') &&
@@ -575,8 +588,14 @@ export function fieldRole(source: WidgetSource, graph: Workflow): FieldRole {
   return 'other';
 }
 
+// Values a flat workflow offers on purpose: a primitive the author named (such as an on/off
+// switch for a LoRA or a duration) and the file and strengths of a LoRA that runs.
+const offered = (s: WidgetSource) =>
+  (/^Primitive/.test(s.nodeType) && Boolean(s.customTitle)) ||
+  (loraTypes.includes(s.nodeType) && /^(lora_name|strength_model|strength_clip)$/.test(s.widget));
+
 // Fields shown before the user picks their own: prompts, input photos, size and seed,
-// plus every widget the workflow author promoted to a subgraph input.
+// every widget the workflow author promoted to a subgraph input and the offered values.
 export function suggestFields({ sources, graph }: CompiledWorkflow) {
   const order: FieldRole[] = ['prompt', 'trigger', 'negative', 'image', 'size', 'seed', 'other'];
   return sources
@@ -584,7 +603,7 @@ export function suggestFields({ sources, graph }: CompiledWorkflow) {
     .map((s, index) => ({ s, index, role: fieldRole(s, graph) }))
     .filter(
       ({ s, role }) =>
-        (role !== 'other' || s.promoted || notInstalled(s, s.value)) &&
+        (role !== 'other' || s.promoted || offered(s) || notInstalled(s, s.value)) &&
         !(role === 'prompt' && /system/i.test(`${s.label || ''} ${s.customTitle || ''}`)),
     )
     .sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role) || a.index - b.index)
@@ -643,18 +662,121 @@ const sizeNames: Record<string, string> = {
   aspect_ratio: '비율',
   megapixels: '메가픽셀',
 };
+// Readable names of common ComfyUI inputs and of the words they are made of.
+const inputNames: Record<string, string> = {
+  ...sizeNames,
+  unet_name: '모델',
+  ckpt_name: '모델',
+  model_name: '모델',
+  model: '모델',
+  lora_name: 'LoRA',
+  lora: 'LoRA',
+  loras: 'LoRA',
+  strength_model: '모델 강도',
+  strength_clip: 'CLIP 강도',
+  strength: '강도',
+  clip_name: '텍스트 인코더',
+  clip: 'CLIP',
+  vae_name: 'VAE',
+  vae: 'VAE',
+  steps: '스텝 수',
+  cfg: 'CFG',
+  sampler_name: '샘플러',
+  sampler: '샘플러',
+  scheduler: '스케줄러',
+  denoise: '디노이즈',
+  seed: 'Seed',
+  noise_seed: 'Seed',
+  batch_size: '배치 수',
+  guidance: '가이던스',
+  shift: 'Shift',
+  fps: 'FPS',
+  frame_rate: 'FPS',
+  frames: '프레임 수',
+  duration: '길이(초)',
+  seconds: '길이(초)',
+  upscale_method: '확대 방식',
+  upscale: '업스케일',
+  scale_by: '배율',
+  scale: '배율',
+  filename_prefix: '파일 이름',
+  weight_dtype: '가중치 형식',
+  text: '텍스트',
+  prompt: '프롬프트',
+  negative: '네거티브 프롬프트',
+  image: '입력 이미지',
+  audio: '오디오',
+  video: '영상',
+  face: '얼굴',
+  detail: '디테일',
+  quality: '화질',
+  enabled: '사용',
+  enable: '사용',
+  switch: '사용',
+  value: '값',
+};
+// A name written as an identifier (`unet_name`, `enable_lora`, `Use-LoRA 2`) in words:
+// known names are translated, `enable_x` reads "x 사용" and `x_strength` "x 강도".
+export function friendlyName(name: string): string {
+  const key = (name.split('.').pop() || name)
+    .trim()
+    .replace(/[\s-]+/g, '_')
+    .toLowerCase();
+  // A trailing number (`lora_name_2`, `clip_name2`) numbers the input; digits that belong
+  // to a name (`krea2`) stay.
+  const numbered = /^(.*?)_?(\d+)$/.exec(key);
+  const [base, suffix] =
+    numbered && (/_\d+$/.test(key) || Object.hasOwn(inputNames, numbered[1]))
+      ? [numbered[1], ` ${numbered[2]}`]
+      : [key, ''];
+  if (inputNames[base]) return inputNames[base] + suffix;
+  const use = /^(?:enable|use|with|apply)_(.+)$/.exec(base) || /^(.+)_(?:enabled?|on)$/.exec(base);
+  if (use) return `${friendlyName(use[1])} 사용${suffix}`;
+  const strength = /^(.+)_(?:strength|weight)$/.exec(base);
+  if (strength) return `${friendlyName(strength[1])} 강도${suffix}`;
+  const named = /^(.+)_name$/.exec(base);
+  if (named) return friendlyName(named[1]) + suffix;
+  return (
+    base
+      .split('_')
+      .filter(Boolean)
+      .map((word) => inputNames[word] ?? word)
+      .join(' ') + suffix
+  );
+}
+const isIdentifier = (text: string) =>
+  /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/i.test(text) || Object.hasOwn(inputNames, text);
+// Author-given names stay as written unless they are identifiers.
+const readable = (text: string) => (isIdentifier(text) ? friendlyName(text) : text);
+// Inputs whose readable name says what they are without their node's name.
+const knownInput = (widget: string) => {
+  const key = widget.toLowerCase().replace(/_?\d+$/, '');
+  return (
+    Object.hasOwn(inputNames, key) ||
+    /^(?:enable|use|with|apply)_|_(?:enabled?|on|strength|weight)$/.test(key)
+  );
+};
+
 export function fieldLabel(source: WidgetSource, role: FieldRole) {
   if (role === 'trigger') return 'LoRA 트리거 단어';
-  if (source.label) return source.label;
-  const named = source.customTitle;
+  if (source.label) return readable(source.label);
+  const named = source.customTitle && readable(source.customTitle);
+  // A node that takes both prompts is named for the prompt, not the negative one.
+  if (role === 'negative' && named && !/negative|네거티브|부정/i.test(named))
+    return roleNames.negative!;
   if (role === 'prompt' || role === 'negative' || role === 'image')
     return named || roleNames[role]!;
   if (role === 'seed') return named ? `${named} · Seed` : 'Seed';
   if (role === 'size') {
-    const name = sizeNames[source.widget.replace(/_\d+$/, '')] || source.widget;
+    const name = sizeNames[source.widget.replace(/_\d+$/, '')] || friendlyName(source.widget);
     return named ? `${named} · ${name}` : name;
   }
-  return `${named || source.title} · ${source.widget}`;
+  const name = friendlyName(source.widget);
+  // A primitive is named for what it sets, and a subgraph input by its own name.
+  if (source.widget === 'value' && named) return named;
+  if (source.promoted) return name;
+  if (named) return `${named} · ${name}`;
+  return knownInput(source.widget) ? name : `${source.title} · ${name}`;
 }
 
 // The value to send for each run: the user's entry, or a fresh seed for seeds left on
@@ -700,14 +822,55 @@ export function promptContext(c: CompiledWorkflow, values: WorkflowValues) {
     .map((s) => (Object.hasOwn(values, s.id) ? values[s.id] : s.value))
     .find((v): v is string => typeof v === 'string' && Boolean(v));
   const video = c.media === 'video';
-  const edit = nodes.some((n) => /TextEncode.*Edit/i.test(n.class_type));
-  const mode = photo && video ? 'motion' : photo && edit ? 'edit' : 'write';
-  return { model, loras, video, mode, photo: mode === 'write' ? undefined : photo } as const;
+  // The encoder sees the photo through an edit encoder, Qwen Image 2.1's image inputs, a
+  // reference latent (Flux Kontext) or a video reference node.
+  const sees = nodes.some(
+    (n) =>
+      /TextEncode.*Edit|ReferenceLatent|ReferenceToVideo/i.test(n.class_type) ||
+      (n.class_type === 'TextEncodeQwenImage21' &&
+        Object.keys(n.inputs).some((k) => k.startsWith('images.'))),
+  );
+  const reference = video && nodes.some((n) => /ReferenceToVideo/i.test(n.class_type));
+  // edit: change the photo. reference: a new image from what the photo shows. remake: the
+  // photo is drawn again (image to image) from a description. motion: a video from it.
+  const fromPhoto = startsFromImage(c.graph);
+  const mode = !photo
+    ? 'write'
+    : video
+      ? 'motion'
+      : sees
+        ? fromPhoto
+          ? 'edit'
+          : 'reference'
+        : fromPhoto
+          ? 'remake'
+          : 'write';
+  return {
+    model,
+    loras,
+    video,
+    mode,
+    reference,
+    photo: mode === 'write' ? undefined : photo,
+  } as const;
 }
 
-// LoRAs the user adds to a workflow. They are chained right after the workflow's own LoRA
+// Whether sampling starts from an encoded image rather than an empty latent.
+function startsFromImage(graph: Workflow) {
+  return Object.values(graph).some((node) => {
+    let link = node.inputs.latent_image;
+    for (let step = 0; step < 12 && Array.isArray(link); step++) {
+      const source = graph[String(link[0])];
+      if (!source || /^Empty/.test(source.class_type)) return false;
+      if (/VAEEncode|TextEncodeQwenImage21/.test(source.class_type)) return true;
+      link = Object.values(source.inputs).find(Array.isArray);
+    }
+    return false;
+  });
+}
+
+// LoRAs the user adds to a workflow are chained right after the workflow's own LoRA
 // with the same node type, so a switch that turns that LoRA off turns them off too.
-export type ExtraLora = { name: string; strength: number };
 const loraTypes = ['LoraLoaderModelOnly', 'LoraLoader'];
 
 // The LoRA node a field sets, if any.
@@ -858,4 +1021,162 @@ export function reorderFields(c: CompiledWorkflow, prefs: FieldPrefs, shown: str
   const moved = new Set(shown);
   let next = 0;
   return full.map((id) => (moved.has(id) ? shown[next++] : id));
+}
+
+// What the user chose for one saved workflow: changes to the suggested fields and their
+// order (see FieldPrefs), entered values and the per-seed "new seed every run" switch. A
+// prompt field is written from a Korean request (`intents`) unless switched to `direct`;
+// `converted` is the request the current prompt text was written from. `loras` are chained
+// after the workflow's LoRA.
+export type WorkflowInputs = FieldPrefs & {
+  loras?: ExtraLora[];
+  values: WorkflowValues;
+  random: Record<string, boolean>;
+  intents?: Record<string, string>;
+  converted?: Record<string, string>;
+  direct?: Record<string, boolean>;
+};
+export const emptyInputs: WorkflowInputs = { values: {}, random: {} };
+
+// An image field holds an input file name, or "path [output]" for a saved result, which
+// LoadImage reads from the output folder without an upload.
+export function imageRef(value: string): ImageRef {
+  const match = /^(.*) \[(input|output|temp)\]$/.exec(value);
+  const path = match ? match[1] : value;
+  const at = path.lastIndexOf('/');
+  return {
+    filename: at < 0 ? path : path.slice(at + 1),
+    subfolder: at < 0 ? '' : path.slice(0, at),
+    type: match ? match[2] : 'input',
+  };
+}
+export const imageValue = (ref: ImageRef) =>
+  ref.type === 'input'
+    ? ref.subfolder
+      ? `${ref.subfolder}/${ref.filename}`
+      : ref.filename
+    : annotatedImage(ref);
+
+// The first image input of a workflow, which a saved result is put into.
+export function imageField({ sources }: CompiledWorkflow, fields: string[]) {
+  const images = sources.filter((s) => isImage(s) && typeof s.value === 'string');
+  return (images.find((s) => fields.includes(s.id)) || images[0])?.id;
+}
+
+// Every seed of the run by field id: entered, saved in the workflow or freshly random.
+export function runSeeds(sources: WidgetSource[], overrides: WorkflowValues) {
+  const seeds: Record<string, number> = {};
+  for (const s of sources) {
+    const value = Object.hasOwn(overrides, s.id) ? overrides[s.id] : s.value;
+    if (isSeed(s) && typeof value === 'number') seeds[s.id] = value;
+  }
+  return seeds;
+}
+
+// The values for running a workflow job again: its entries with new seeds for a variation,
+// or with every size about 3/4 as large (on a 16 pixel grid) to use less memory.
+export function rerunValues(
+  sources: WidgetSource[],
+  run: WorkflowRun,
+  change: 'variation' | 'smaller',
+  seed: () => number,
+): WorkflowValues | null {
+  const values: WorkflowValues = { ...run.values, ...run.seeds };
+  let changed = false;
+  for (const s of sources) {
+    const value = Object.hasOwn(values, s.id) ? values[s.id] : s.value;
+    if (change === 'variation' && isSeed(s)) {
+      const max = typeof s.spec?.[1]?.max === 'number' ? s.spec[1].max : 2 ** 48;
+      values[s.id] = Math.min(seed(), max);
+      changed = true;
+    }
+    if (
+      change === 'smaller' &&
+      typeof value === 'number' &&
+      /^(width|height)(_\d+)?$/.test(s.widget) &&
+      (s.promoted || /Empty|Latent|Resolution/i.test(s.nodeType)) &&
+      value > 256
+    ) {
+      values[s.id] = Math.max(256, Math.floor((value * 0.75) / 16) * 16);
+      changed = true;
+    }
+    // A size picked by pixel count shrinks by the same area, (3/4)².
+    if (
+      change === 'smaller' &&
+      typeof value === 'number' &&
+      /^megapixels(_\d+)?$/.test(s.widget) &&
+      value > 0.1
+    ) {
+      values[s.id] = Math.max(0.1, Math.round(value * 0.5625 * 100) / 100);
+      changed = true;
+    }
+  }
+  return changed ? values : null;
+}
+
+// What the history shows of a graph: its model and family, LoRAs and first sampler values.
+// The family comes from the text encoder type when there is one, else the model name.
+export function graphRecord(graph: Workflow) {
+  const nodes = Object.values(graph);
+  const first = (...keys: string[]) =>
+    nodes
+      .flatMap((n) => keys.map((key) => n.inputs[key]))
+      .find((v) => v !== undefined && !Array.isArray(v));
+  const num = (fallback: number, ...keys: string[]) => {
+    const value = first(...keys);
+    return typeof value === 'number' ? value : fallback;
+  };
+  const text = (...keys: string[]) => {
+    const value = first(...keys);
+    return typeof value === 'string' ? value : '';
+  };
+  const model =
+    nodes
+      .map((n) => n.inputs[modelSources.find((s) => s.loader === n.class_type)?.field ?? ''])
+      .find((v): v is string => typeof v === 'string') || '';
+  const clipType = nodes
+    .filter((n) => /^(Dual)?CLIPLoader/.test(n.class_type))
+    .map((n) => n.inputs.type)
+    .find((v): v is string => typeof v === 'string');
+  return {
+    architecture:
+      families.find((f) => f.clipType === clipType)?.id ||
+      inferFamily(model) ||
+      defaults.architecture,
+    model,
+    loras: nodes
+      .filter((n) => typeof n.inputs.lora_name === 'string')
+      .map((n) => ({
+        name: n.inputs.lora_name as string,
+        model: Number(n.inputs.strength_model ?? 1),
+        clip: Number(n.inputs.strength_clip ?? 0),
+      })),
+    seed: num(0, 'seed', 'noise_seed'),
+    steps: num(defaults.steps, 'steps'),
+    cfg: num(defaults.cfg, 'cfg'),
+    sampler: text('sampler_name') || defaults.sampler,
+    scheduler: text('scheduler') || defaults.scheduler,
+  };
+}
+
+// The job record of a workflow run, described from its graph (see graphRecord).
+export function workflowSettings(
+  graph: Workflow,
+  name: string,
+  run: WorkflowRun,
+  positive = '',
+  originalIntent?: string,
+): Generation {
+  return {
+    ...defaults,
+    ...graphRecord(graph),
+    positive,
+    negative: '',
+    random: false,
+    batch: 1,
+    workflow: graph,
+    workflowName: name,
+    workflowRun: run,
+    ...(originalIntent && { originalIntent }),
+  };
 }

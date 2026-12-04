@@ -1,5 +1,4 @@
-import type { Generation, Job } from './domain';
-import { generationProfile } from './generation-profiles';
+import type { Job } from './domain';
 
 export type RecoveryKind = 'memory' | 'model' | 'connection' | 'unknown';
 export function classifyJobError(message: string): RecoveryKind {
@@ -18,19 +17,6 @@ export function classifyJobError(message: string): RecoveryKind {
   if (/network|fetch|timeout|연결|네트워크|작업 번호|전송 중 화면/i.test(message))
     return 'connection';
   return 'unknown';
-}
-
-// Lower both dimensions while preserving each family's required alignment.
-export function lowerMemorySettings(base: Generation): Generation {
-  const step = generationProfile(base.architecture).multiple;
-  const fit = (v: number) => Math.max(256, Math.floor((v * 0.75) / step) * step);
-  return {
-    ...structuredClone(base),
-    width: fit(base.width),
-    height: fit(base.height),
-    batch: 1,
-    random: false,
-  };
 }
 
 export function jobStageLabel(job: Job): string {

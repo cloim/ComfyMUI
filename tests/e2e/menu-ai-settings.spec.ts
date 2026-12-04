@@ -54,16 +54,25 @@ test('설정의 AI 텍스트 모델에서 ComfyUI 텍스트 인코더를 고른�
   await page.reload();
   await expect(page.getByLabel('AI 텍스트 인코더')).toHaveValue(eight!);
 
-  // The create screen's helper then loads the chosen encoder.
+  // The workflow's prompt writer then loads the chosen encoder.
   let encoder = '';
   page.on('request', (r) => {
     const body = r.postDataJSON?.();
-    if (r.url().endsWith('/prompt') && body?.prompt?.['3']?.class_type === 'ComfyMUIGPUTextGenerate')
+    if (
+      r.url().endsWith('/prompt') &&
+      body?.prompt?.['3']?.class_type === 'ComfyMUIGPUTextGenerate'
+    )
       encoder = body.prompt['3'].inputs.clip_name;
   });
   await page.goto('/create');
-  await page.getByRole('textbox', { name: '만들고 싶은 것' }).fill('조용한 항구의 새벽');
-  await page.getByRole('button', { name: '만들기', exact: true }).click();
-  await expect(page.locator('#positive')).toHaveValue(/quiet harbor/);
+  await page
+    .getByRole('combobox', { name: 'ComfyUI 워크플로' })
+    .selectOption({ label: 'Text to Image' });
+  await page.getByRole('textbox', { name: 'Scene 만들고 싶은 것' }).fill('조용한 항구의 새벽');
+  await page.getByTestId('workflow-generate').click();
+  await page.getByText('변환된 프롬프트').click();
+  await expect(page.getByRole('textbox', { name: 'Scene 변환된 프롬프트' })).toHaveValue(
+    /quiet harbor/,
+  );
   expect(encoder).toBe(eight);
 });

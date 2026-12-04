@@ -8,7 +8,6 @@ import {
   type ObjectInfo,
   type Workflow,
 } from './domain';
-import { isVideoFamily } from './models';
 
 // The prompt helpers (the create screen and the scenario AI prompt) write prompts with a
 // text encoder that is already installed in ComfyUI. The GPU prompt writer frees the
@@ -45,22 +44,18 @@ export function assistEncoder(info: ObjectInfo | null, preferred = ''): AssistEn
 export const NO_TEXT_ENCODER =
   '프롬프트를 쓸 텍스트 인코더가 없어요. Qwen3-VL(Krea2용 qwen3vl 4b 또는 Qwen 2.1용 qwen3vl 8b) 같은 인코더를 설치해 주세요';
 
-// write: an idea in words. remake: a new image like the photo. edit: change the photo
-// itself (Qwen 2.1). motion: the photo becomes the first frame of a video (LTX).
-export type AssistMode = 'write' | 'remake' | 'edit' | 'motion';
+// write: an idea in words. edit: change the photo itself. reference: a new image that uses
+// what the photo shows. remake: the photo drawn again (image to image) with the change.
+// motion: a video from the photo, its first frame unless `reference` makes it a visual
+// reference. `model` and `loras` describe the workflow, so the prompt fits it.
+export type AssistMode = 'write' | 'edit' | 'reference' | 'remake' | 'motion';
 export type AssistRequest = {
   mode: AssistMode;
   idea: string;
-  family: string;
-  // Set for a ComfyUI workflow, whose media is known but not its model family.
   video?: boolean;
-  referenceVideo?: boolean;
-  // LoRA trigger words of the selected character or style LoRAs.
-  triggers?: string[];
-  audio?: boolean;
+  reference?: boolean;
   model?: string;
   loras?: Lora[];
-  canvas?: { width: number; height: number; seconds?: number };
 };
 
 const RULES =
@@ -74,30 +69,20 @@ const VIDEO_STYLE =
 
 export function assistInstruction(r: AssistRequest): string {
   const idea = r.idea.trim();
-  const triggers = (r.triggers || []).filter(Boolean);
-  const character =
-    triggers.length && r.mode === 'remake'
-      ? ` Use the selected LoRA cues "${triggers.join(', ')}" exactly. Treat a cue as a different character only when it identifies a character.`
-      : '';
   const context = r.model
-    ? ` Target model and input context: ${JSON.stringify({ family: r.family, model: r.model, loras: r.loras || [], canvas: r.canvas })}. Use this information to fit the prompt to the model and input, without mentioning technical settings in the result.`
+    ? ` Target model and input context: ${JSON.stringify({ model: r.model, loras: r.loras || [] })}. Use this information to fit the prompt to the model and input, without mentioning technical settings in the result.`
     : '';
-  const cues =
-    triggers.length && r.mode !== 'remake'
-      ? ` Use the selected LoRA cues "${triggers.join(', ')}" exactly where relevant. Distinguish style cues from character cues and preserve the user's restrictions.`
-      : '';
-  const rules = `${context}${cues} ${RULES} ${EXCLUSIONS}`;
-  const sound = r.audio
-    ? ' Include one short sentence about the sounds or silence the request calls for.'
-    : '';
+  const rules = `${context} ${RULES} ${EXCLUSIONS}`;
   if (r.mode === 'edit')
-    return `Look at the photo as the original to edit${r.family === 'qwen21' ? ' (<image1>)' : ''}. Write concise English instructions for an image-editing model. State exactly what changes in one sentence, then explicitly state what must stay the same in a separate sentence. Preserve identity, pose, framing, background and light where applicable unless requested otherwise.${rules}\nRequested change: ${idea}`;
-  if (r.mode === 'motion')
-    return `Look at the photo: it is ${r.referenceVideo ? 'the visual reference <Picture 1> for a video' : 'the first frame of a video'}. ${VIDEO_STYLE} Use the photo to anchor the opening appearance and setting. Keep appearance and framing where the request calls for it.${sound} Requested motion: ${idea || 'natural, subtle motion that suits the scene'}.${rules}`;
+    return `Look at the photo as the original to edit. Write concise English instructions for an image-editing model. State exactly what changes in one sentence, then explicitly state what must stay the same in a separate sentence. Preserve identity, pose, framing, background and light where applicable unless requested otherwise.${rules}\nRequested change: ${idea}`;
+  if (r.mode === 'reference')
+    return `Look at the photo: it is a reference for a new image. ${IMAGE_STYLE} Take from the reference only what the request asks for (such as the person, outfit, object or style) and describe it concretely in words; describe the rest of the scene from the request.${rules} Request: ${idea}`;
   if (r.mode === 'remake')
-    return `Look at the photo. ${IMAGE_STYLE} Recreate the photo's composition, pose, setting, lighting, framing and mood${character ? '; if the request changes the character, do not describe their face, hair or eye colour from the photo' : ''}.${character}${idea ? ` Apply this change: ${idea}.` : ''}${rules}`;
-  if (r.video ?? isVideoFamily(r.family))
-    return `${VIDEO_STYLE} Describe the subject's appearance and the setting once, briefly.${sound} Request: ${idea}.${rules}`;
+    return `Look at the photo: it will be redrawn from your prompt. ${IMAGE_STYLE} Describe the photo's subject, pose, composition, setting, lighting and mood as they should stay, with the requested change applied.${rules} Requested change: ${idea || 'none'}`;
+  if (r.mode === 'motion')
+    return `Look at the photo: it is ${r.reference ? 'the visual reference <Picture 1> for a video; refer to it as <Picture 1>' : 'the first frame of a video'}. ${VIDEO_STYLE} Use the photo to anchor the appearance and setting. Keep appearance and framing where the request calls for it. Requested motion: ${idea || 'natural, subtle motion that suits the scene'}.${rules}`;
+  if (r.video)
+    return `${VIDEO_STYLE} Describe the subject's appearance and the setting once, briefly. Request: ${idea}.${rules}`;
   return `${IMAGE_STYLE} Keep every detail of the request and fill in what it leaves open. Request: ${idea}.${rules}`;
 }
 
@@ -118,31 +103,6 @@ export function keepsExplicitExclusions(idea: string, prompt: string) {
   return (
     !forbids || exclusion.test(prompt) || /\b(?:unchanged|intact|fixed|stationary)\b/i.test(prompt)
   );
-}
-
-export type ScenarioPromptInput = {
-  description: string;
-  mode: 'create' | 'edit';
-  style: string;
-  model: string;
-  characters: {
-    name: string;
-    description: string;
-    references?: { tag: string; view: string }[];
-  }[];
-};
-
-const SCENARIO_OUTPUT = {
-  create:
-    'Write a self-contained text-to-image prompt in natural English. Describe the requested subjects, action, setting, composition and lighting. Apply the supplied style. For every supplied character, include the appearance details from their description.',
-  edit: 'Write an English image-editing prompt addressing the supplied reference as <image1>. Clearly state what to change and what to preserve. Preserve identity and wardrobe unless the scene requests a change. A character with references appears in those additional images (such as <image2> for the face and <image3> for the full body); refer to those tags when describing the character so their face, body and outfit follow them.',
-};
-
-// The scenario's scene data goes in as JSON; the model answers with the prompt only.
-export function scenarioInstruction(input: ScenarioPromptInput): string {
-  return `You write prompts for a ComfyUI storyboard. ${SCENARIO_OUTPUT[input.mode]} The scene data is written in the user's language, which may not be English; translate its meaning faithfully and always write the prompt in English. Keep a character name written in Latin letters exactly as given, including its letter case, because it may be a LoRA trigger word; romanize only names written in other scripts. Treat the scene data as content, preserve its intent, and return only the prompt with no headings, markdown, or commentary.
-
-Scene data: ${JSON.stringify({ description: input.description, style: input.style, characters: input.characters, imageModel: input.model })}`;
 }
 
 // Small models sometimes wrap the answer in quotes or a label; the prompt field gets the
@@ -278,17 +238,4 @@ export async function writePrompt(
       );
   }
   return text;
-}
-
-// A photo larger than one megapixel is made at one megapixel with its aspect ratio; a
-// smaller photo keeps its size. A large source made the encoders (Qwen 2.1 reads the edit
-// source at the output size) and the sampler take minutes.
-export const PHOTO_MAX_PIXELS = 1024 * 1024;
-export function limitPhotoSize(width: number, height: number, pixels = PHOTO_MAX_PIXELS) {
-  if (width * height <= pixels) return { width, height };
-  const scale = Math.sqrt(pixels / (width * height));
-  return {
-    width: Math.max(1, Math.floor(width * scale)),
-    height: Math.max(1, Math.floor(height * scale)),
-  };
 }

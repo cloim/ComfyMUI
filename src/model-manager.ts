@@ -1,18 +1,6 @@
 import { request } from './api';
 import type { ObjectInfo } from './domain';
-import {
-  assetFamily,
-  catalog,
-  comboOptions,
-  families,
-  inferFamily,
-  isVideoFamily,
-  ltxBaseFamily,
-  modelSources,
-  type FamilyAssignments,
-  type ModelEntry,
-  type ModelFamily,
-} from './models';
+import { comboOptions, inferFamily, ltxBaseFamily, modelSources, type ModelFamily } from './models';
 import {
   formatBytes,
   isVideoPreview,
@@ -215,66 +203,6 @@ export function matchModelItem(
   }
 
   return null;
-}
-
-export function resolveComfyModelEntry(
-  item: Pick<
-    ModelManagerItem,
-    'base_model' | 'folder' | 'file_name' | 'file_path' | 'sub_type' | 'quantization'
-  >,
-  info: ObjectInfo | null,
-  assignments: FamilyAssignments = {},
-): ModelEntry | null {
-  const comfyName = resolveComfyModelName(item, info);
-  const existingEntries = catalog(info, assignments);
-
-  const exactMatch = existingEntries.find(
-    (e) =>
-      e.name.replaceAll('\\', '/').toLowerCase() === comfyName.replaceAll('\\', '/').toLowerCase(),
-  );
-  if (exactMatch) return exactMatch;
-
-  if (isSpecializedModelPath(comfyName) || isSpecializedModelPath(item.file_path || '')) {
-    return null;
-  }
-
-  const assigned = assetFamily('model', comfyName, assignments);
-  const family =
-    (assigned && families.some((f) => f.id === assigned) ? assigned : null) ||
-    inferFamilyFromModelItem(item);
-  if (!family) return null;
-
-  const isGguf = /\.gguf$/i.test(item.file_path || '') || /\.gguf$/i.test(comfyName);
-  // CivitAI lists LTX models as checkpoints, but they load as diffusion models.
-  const isCheckpoint = item.sub_type === 'checkpoint' && !isGguf && !isVideoFamily(family);
-
-  if (isCheckpoint && family !== 'flux') {
-    return null;
-  }
-
-  let loader = 'UNETLoader';
-  let format = 'Diffusion';
-  if (isGguf) {
-    loader = info?.UnetLoaderGGUF
-      ? 'UnetLoaderGGUF'
-      : info?.UnetLoaderGGUFAdvanced
-        ? 'UnetLoaderGGUFAdvanced'
-        : info?.GGUFLoaderKJ
-          ? 'GGUFLoaderKJ'
-          : 'UnetLoaderGGUF';
-    format = 'GGUF';
-  } else if (isCheckpoint) {
-    loader = 'CheckpointLoaderSimple';
-    format = '체크포인트';
-  }
-
-  return {
-    id: `${loader}:${comfyName}`,
-    name: comfyName,
-    loader,
-    family,
-    format,
-  };
 }
 
 export async function fetchModelList(

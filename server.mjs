@@ -9,7 +9,6 @@ import { createHash } from 'node:crypto';
 import { openStateDb } from './state-db.mjs';
 import { stateApi, SHARED_API_PATH } from './state-api.mjs';
 import { objectInfoMiddleware } from './object-info.mjs';
-import { automaticProfileService } from './auto-profiles.mjs';
 
 const app = express();
 const upstream = process.env.COMFY_URL || 'http://127.0.0.1:8188';
@@ -282,15 +281,7 @@ const downloadProxy = createProxyMiddleware({
     },
   },
 });
-const automaticProfiles = stateDb
-  ? automaticProfileService(upstream, {
-      database: stateDb,
-      enabled: process.env.STATE_TEST_RESET !== '1',
-      cacheDir: join(dirname(statePath), 'generation-profiles'),
-    })
-  : undefined;
-if (automaticProfiles) app.use(automaticProfiles.middleware);
-app.use(objectInfoMiddleware(upstream, { prewarm: true, onInfo: automaticProfiles?.observe }));
+app.use(objectInfoMiddleware(upstream, { prewarm: true }));
 app.use('/comfy', downloadProxy);
 app.use('/comfy', proxy);
 if (process.env.STATE_TEST_RESET === '1' && process.env.STATE_TEST_SOURCE === '1') {

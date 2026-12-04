@@ -10,38 +10,21 @@ import {
   type ReactNode,
 } from 'react';
 import {
-  defaults,
-  DEFAULT_PROMPTS,
-  DEFAULT_PROMPT_ASSEMBLE,
   newId,
   randomSeed,
-  buildWorkflow,
+  parseWorkflow,
   validateAgainstServer,
-  options,
-  migrateGenerationSettings,
-  baseSettings,
-  reusableSettings,
-  upscaleSettings,
-  preferredUpscaleModel,
-  finishDefaults,
-  type DefaultPrompts,
-  type PromptAssembleElement,
-  type Generation,
-  type CreateTask,
-  type ImageRef,
-  type Job,
-  reorderQueue,
   trimJobsPreservingFavorites,
   jobSize,
+  type Generation,
+  type Job,
   type ObjectInfo,
 } from './domain';
 import {
   normalizeBase,
-  fetchInfo,
   request,
   submit,
   completedJobPatch,
-  uploadImage,
   websocketUrl,
   imageUrl,
   ApiError,
@@ -50,44 +33,22 @@ import {
   type HistoryItem,
 } from './api';
 import { startConnection } from './connection';
-import { workflowMedia } from './workflow-runner';
-import { videoOptions } from './ltx';
-import { fitH3ErosTurboSize, isH3ErosTurbo } from './h3';
-import { generationProfile, replaceAutomaticProfiles } from './generation-profiles';
-import type { AutomaticProfileStatus } from './automatic-profile';
 import {
-  assistEncoder,
-  limitPhotoSize,
-  NO_TEXT_ENCODER,
-  writePrompt,
-  type AssistMode,
-} from './assist';
-import { fetchLoraList, extractLoraTriggerWords } from './lora-manager';
-import {
-  acceptsCreateTask,
-  createPromptKey,
-  createSource,
-  createTask,
-  type CreateAttachment,
-  type CreatePrompt,
-} from './create-task';
-import {
-  catalog,
-  selectedEntry,
-  selectModel,
-  validateSelection,
-  isVideoFamily,
-  type FamilyAssignments,
-} from './models';
+  addLoras,
+  compileWorkflow,
+  emptyInputs,
+  graphRecord,
+  imageValue,
+  loadWorkflow,
+  rerunValues,
+  runSeeds,
+  workflowMedia,
+  workflowSettings,
+  type WorkflowInputs,
+} from './workflow-runner';
 import { parseBinaryPreview } from './preview';
 import { useDownloadTracker } from './downloads';
 import { deleteOutputFiles, outputKey } from './outputs';
-import {
-  collectSceneResults,
-  normalizeScenarios,
-  pruneDeletedOutputs,
-  type Scenario,
-} from './scenario';
 import { backgroundKeepAlive } from './keep-alive';
 import { defaultPower, previewInterval, type PowerPreferences } from './performance';
 import {
@@ -99,77 +60,20 @@ import {
   batchImageId,
   type GalleryIndex,
 } from './gallery';
+import type { FamilyAssignments } from './models';
 import { useDatabaseState } from './db-state';
 
 function useStudioState() {
-  const [defaultPrompts, setDefaultPrompts] = useDatabaseState<DefaultPrompts>(
-    'cm-default-prompts',
-    DEFAULT_PROMPTS,
-  );
   // The text encoder the prompt helpers use; '' picks one automatically.
   const [textEncoder, setTextEncoder] = useDatabaseState<string>('cm-text-encoder', '');
-  const [promptAssemble, setPromptAssemble] = useDatabaseState<PromptAssembleElement[]>(
-    'cm-prompt-assemble',
-    DEFAULT_PROMPT_ASSEMBLE,
-  );
-  const [selectedAssembleId, setSelectedAssembleId] = useDatabaseState<string>(
-    'cm-prompt-assemble-selected',
-    DEFAULT_PROMPT_ASSEMBLE[0]?.id || '',
-  );
-  const [modelOrder, setModelOrder] = useDatabaseState<string[]>('cm-model-order', []);
-  const [imageAttachment, setImageAttachment] = useDatabaseState<CreateAttachment | null>(
-    'cm-create-attachment',
-    null,
-  );
-  const [editAttachment, setEditAttachment] = useDatabaseState<CreateAttachment | null>(
-    'cm-create-edit-attachment',
-    null,
-  );
-  const [videoAttachment, setVideoAttachment] = useDatabaseState<CreateAttachment | null>(
-    'cm-create-video-attachment',
-    null,
-  );
-  const [imageIdea, setImageIdea] = useDatabaseState('cm-create-idea', '');
-  const [editIdea, setEditIdea] = useDatabaseState('cm-create-edit-idea', '');
-  const [videoIdea, setVideoIdea] = useDatabaseState('cm-create-video-idea', '');
-  const [createPrompts, setCreatePrompts] = useDatabaseState<
-    Partial<Record<CreateTask, CreatePrompt>>
-  >('cm-create-prompts', {});
-  const [taskSettings, setTaskSettings] = useDatabaseState<Partial<Record<CreateTask, Generation>>>(
-    'cm-create-task-settings',
+  // The ComfyUI workflow chosen on the create screen and what was entered for each workflow.
+  const [workflowPath, setWorkflowPath] = useDatabaseState<string>('cm-workflow-path', '');
+  const [workflowInputs, setWorkflowInputs] = useDatabaseState<Record<string, WorkflowInputs>>(
+    'cm-workflow-inputs',
     {},
   );
-  const [createFocus, setCreateFocus] = useState(false);
-  const [settings, setSettings] = useDatabaseState<Generation>(
-    'cm-settings',
-    {
-      ...defaults,
-      positive: defaultPrompts.positive,
-      negative: defaultPrompts.negative,
-    },
-    { migrate: migrateGenerationSettings },
-  );
-  const settingsRef = useRef(settings);
-  settingsRef.current = settings;
-  const task = createTask(settings);
-  const draftTask = settings.createTask ? task : 'image';
-  const createIdea = { image: imageIdea, edit: editIdea, video: videoIdea }[draftTask];
-  const createAttachment = {
-    image: imageAttachment,
-    edit: editAttachment,
-    video: videoAttachment,
-  }[draftTask];
-  function setIdeaForTask(kind: CreateTask, value: string) {
-    ({ image: setImageIdea, edit: setEditIdea, video: setVideoIdea })[kind](value);
-  }
-  function setAttachmentForTask(kind: CreateTask, value: CreateAttachment | null) {
-    ({ image: setImageAttachment, edit: setEditAttachment, video: setVideoAttachment })[kind](
-      value,
-    );
-  }
-  function setCreatePrompt(kind: CreateTask, value: CreatePrompt | undefined) {
-    setCreatePrompts((prev) => ({ ...prev, [kind]: value }));
-  }
+  // A saved result waiting to become the chosen workflow's input image.
+  const [workflowImage, setWorkflowImage] = useState<{ base: string; value: string } | null>(null);
   const [familyAssignments, setFamilyAssignments] = useDatabaseState<FamilyAssignments>(
     'cm-asset-families',
     {},
@@ -181,30 +85,17 @@ function useStudioState() {
     {},
   );
   const [jobs, setJobs] = useDatabaseState<Job[]>('cm-jobs', [], {
-    migrate: (list) => list.filter((job) => !(job as Job & { preview?: boolean }).preview),
+    migrate: (list) =>
+      list
+        .filter((job) => !(job as Job & { preview?: boolean }).preview)
+        // Workflow runs before 2026-12-04 recorded the model preset's values; their graph
+        // tells which model really ran.
+        .map((job) =>
+          job.settings.workflowName && job.settings.workflow && !job.settings.workflowRun
+            ? { ...job, settings: { ...job.settings, ...graphRecord(job.settings.workflow) } }
+            : job,
+        ),
   });
-  // Shared so a storyboard started on one device continues on another.
-  const [scenarios, setScenarios] = useDatabaseState<Scenario[]>('cm-scenarios', [], {
-    migrate: normalizeScenarios,
-  });
-  const [scenarioAction, setScenarioAction] = useState<string | null>(null);
-  const scenarioActionLock = useRef(false);
-  async function runScenarioAction(id: string, run: () => Promise<void>) {
-    if (scenarioActionLock.current) return;
-    scenarioActionLock.current = true;
-    setScenarioAction(id);
-    try {
-      await run();
-    } finally {
-      scenarioActionLock.current = false;
-      setScenarioAction(null);
-    }
-  }
-  useEffect(() => {
-    if (scenarios.length && jobs.some((job) => job.scenario && job.status === 'complete')) {
-      setScenarios((current) => collectSceneResults(current, jobs));
-    }
-  }, [jobs, scenarios.length]);
   const [connection, setConnection] = useDatabaseState(
     'cm-connection',
     { base: '/comfy' },
@@ -214,13 +105,11 @@ function useStudioState() {
   connectionRef.current = connection;
   const [reconnectSeq, setReconnectSeq] = useState(0);
   const forceInfoRefresh = useRef(false);
-  const forceProfileRefresh = useRef(false);
   const reconnect = useCallback(() => {
     setReconnectSeq((s) => s + 1);
   }, []);
   const refreshModels = useCallback(() => {
     forceInfoRefresh.current = true;
-    forceProfileRefresh.current = true;
     reconnect();
   }, [reconnect]);
   // The ComfyUI output folder is the history. null means it is not available
@@ -229,18 +118,6 @@ function useStudioState() {
   // Bumped when a model or LoRA download lands so library screens reload.
   const [libraryRevision, setLibraryRevision] = useState(0);
   const [info, setInfo] = useState<ObjectInfo | null>(null);
-  const [referenceAttached, setReferenceAttached] = useState(false);
-  const [automaticProfiles, setAutomaticProfiles] = useState<AutomaticProfileStatus>({
-    profiles: [],
-    pending: [],
-    scanning: false,
-    error: '',
-  });
-  const applyProfileStatus = useCallback((status: AutomaticProfileStatus) => {
-    replaceAutomaticProfiles(status.profiles, status.preferences);
-    setAutomaticProfiles(status);
-    setInfo((current) => (current ? { ...current } : current));
-  }, []);
   const [connectionState, setConnectionState] = useState<'connecting' | 'connected' | 'error'>(
     'connecting',
   );
@@ -331,50 +208,6 @@ function useStudioState() {
     );
   }, [connection.base, online, reconnectSeq]);
   useEffect(() => {
-    if (connection.base !== '/comfy' || connectionState !== 'connected') return;
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
-    let fingerprint = '';
-    let profileFingerprint = '';
-    const controller = new AbortController();
-    async function update() {
-      try {
-        const force = forceProfileRefresh.current;
-        forceProfileRefresh.current = false;
-        const response = await fetch(`/api/generation-profiles${force ? '?refresh=1' : ''}`, {
-          signal: controller.signal,
-          priority: fingerprint ? 'low' : 'auto',
-        });
-        if (!response.ok) return;
-        const status: AutomaticProfileStatus = await response.json();
-        if (stopped || !Array.isArray(status.profiles)) return;
-        const next = JSON.stringify(status);
-        if (next !== fingerprint) {
-          fingerprint = next;
-          if ((!status.scanning || status.entries) && status.ready !== false)
-            replaceAutomaticProfiles(status.profiles, status.preferences);
-          setAutomaticProfiles(status);
-          const profileNext = JSON.stringify(status.profiles);
-          const schemaChanged = profileFingerprint !== '' && profileNext !== profileFingerprint;
-          profileFingerprint = profileNext;
-          if (schemaChanged) {
-            const fresh = await fetchInfo(connection.base, controller.signal, true);
-            if (!stopped) setInfo(fresh);
-          } else setInfo((current) => (current ? { ...current } : current));
-        }
-        timer = setTimeout(update, status.scanning ? 1500 : 30000);
-      } catch {
-        if (!stopped) timer = setTimeout(update, 30000);
-      }
-    }
-    void update();
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [connection.base, connectionState, reconnectSeq, libraryRevision]);
-  useEffect(() => {
     if (!online || connectionState !== 'error') return;
     const timer = setInterval(() => {
       if (document.visibilityState !== 'hidden') {
@@ -383,40 +216,6 @@ function useStudioState() {
     }, 5000);
     return () => clearInterval(timer);
   }, [online, connectionState, reconnect]);
-  useEffect(() => {
-    if (!info) return;
-    setSettings((s) => {
-      if (s.workflow) return s;
-      const list = catalog(info, familyAssignments, modelOrder).filter(
-        (e) => !s.createTask || acceptsCreateTask(e.family, s.createTask),
-      );
-      const current = list.find(
-        (e) =>
-          e.name === s.model &&
-          e.loader === (s.modelLoader || 'CheckpointLoaderSimple') &&
-          e.family === s.architecture,
-      );
-      const entry =
-        current ||
-        list.find(
-          (e) => e.name === s.model && e.loader === (s.modelLoader || 'CheckpointLoaderSimple'),
-        ) ||
-        list.find((e) => e.family === s.architecture) ||
-        list[0];
-      if (!entry) return s;
-      const aligned = selectModel(s, entry, info, familyAssignments);
-      // The high-quality finish starts on once an upscale model is installed; turning it
-      // off stores null, which stays off.
-      const upscalers = options(info, 'UpscaleModelLoader', 'model_name');
-      const upscaler = preferredUpscaleModel(upscalers);
-      if (!generationProfile(aligned.architecture).automatic && aligned.finish === undefined) {
-        if (upscaler) aligned.finish = { model: upscaler, ...finishDefaults };
-      } else if (aligned.finish && upscaler && !upscalers.includes(aligned.finish.model)) {
-        aligned.finish = { ...aligned.finish, model: upscaler };
-      }
-      return JSON.stringify(aligned) === JSON.stringify(s) ? s : aligned;
-    });
-  }, [info, familyAssignments, modelOrder, settings.architecture]);
   function updateJob(id: string, patch: Partial<Job>) {
     setJobs((all) => {
       const next = all.map((j) => {
@@ -539,8 +338,7 @@ function useStudioState() {
           if (type === 'execution_start')
             updateJob(j.id, { status: 'running', stage: 'preparing' });
           if (type === 'executing' && data.node !== null) {
-            const graph = buildWorkflow(j.settings);
-            const node = graph[String(data.node)]?.class_type || '';
+            const node = j.settings.workflow?.[String(data.node)]?.class_type || '';
             updateJob(j.id, {
               stage: /SaveImage|SaveVideo|CreateVideo|VAEDecode|ImageScale|ImageUpscale/i.test(node)
                 ? 'saving'
@@ -648,12 +446,8 @@ function useStudioState() {
       clearTimeout(pollTimer);
     };
   }, []);
-  async function submitSingleJob(
-    input: Generation,
-    isBatch = false,
-    scenario?: Job['scenario'],
-    updateSettings = true,
-  ): Promise<boolean> {
+  async function generate(input: Generation): Promise<boolean> {
+    if (submitLock.current) return false;
     if (!online) {
       notify('네트워크 연결 후 다시 생성해 주세요');
       return false;
@@ -662,56 +456,26 @@ function useStudioState() {
       notify('연결 설정에서 서버를 확인해 주세요');
       return false;
     }
+    if (!input.workflow) {
+      notify('실행할 워크플로를 선택해 주세요');
+      return false;
+    }
     const snapshot = structuredClone(input);
-    const usesModel = !snapshot.upscale || snapshot.upscale.refine > 0;
-    if (usesModel) {
-      try {
-        validateSelection(snapshot, info!, familyAssignments);
-      } catch (e) {
-        notify((e as Error).message);
-        return false;
-      }
-    }
-    const profileVideo =
-      !snapshot.workflow && !snapshot.upscale && isVideoFamily(snapshot.architecture);
     // A ComfyUI workflow that saves a video is tracked as a video job.
-    const video =
-      profileVideo || Boolean(snapshot.workflow && workflowMedia(snapshot.workflow) === 'video');
-    if (
-      !profileVideo &&
-      snapshot.editSource &&
-      snapshot.editSourceBase &&
-      snapshot.editSourceBase !== connection.base &&
-      !snapshot.upscale
-    ) {
-      notify('원본이 저장된 ComfyUI 서버에 연결하거나 다른 이미지를 선택해 주세요');
-      return false;
-    }
-    if (
-      profileVideo &&
-      [snapshot.firstFrame, snapshot.identityImage].some(
-        (ref) => ref && ref.base !== connection.base,
-      )
-    ) {
-      notify('첫 프레임 이미지가 저장된 ComfyUI 서버에 연결하거나 다른 이미지를 선택해 주세요');
-      return false;
-    }
-    if (snapshot.random && !snapshot.workflow) snapshot.seed = randomSeed();
-    const tempId = newId();
+    const video = workflowMedia(snapshot.workflow!) === 'video';
     let workflow;
     try {
-      workflow = buildWorkflow(snapshot);
-      if (scenario) workflow['7'].inputs.filename_prefix = `scenario/ComfyMUI_${tempId}`;
-      if (profileVideo) workflow['18'].inputs.filename_prefix = `video/ComfyMUI_${tempId}`;
+      workflow = parseWorkflow(snapshot.workflow);
       validateAgainstServer(workflow, info!);
     } catch (e) {
       notify((e as Error).message);
       return false;
     }
-    if (updateSettings && !snapshot.upscale && !isBatch && !scenario)
-      setSettings(reusableSettings(snapshot));
+    submitLock.current = true;
+    setBusy(true);
     setLivePreviewUrl('');
     lastPreviewAt.current = 0;
+    const tempId = newId();
     const job: Job = {
       id: tempId,
       createdAt: Date.now(),
@@ -721,11 +485,9 @@ function useStudioState() {
       progress: 0,
       images: [],
       requestToken: tempId,
-      ...(scenario && { scenario }),
       ...(video && { video: true }),
     };
     setJobs((all) => trimJobsPreservingFavorites([job, ...all], 500));
-
     try {
       const response = await submit(
         connection.base,
@@ -751,333 +513,125 @@ function useStudioState() {
       });
       notify(message);
       return false;
-    }
-  }
-
-  async function generate(input = settings, scenario?: Job['scenario'], updateSettings = true) {
-    if (submitLock.current) return false;
-    submitLock.current = true;
-    setBusy(true);
-    try {
-      const ok = await submitSingleJob(input, false, scenario, updateSettings);
-      if (ok && !scenario) {
-        notify('생성 요청을 서버에 보냈어요');
-      }
-      return ok;
     } finally {
       submitLock.current = false;
       setBusy(false);
     }
   }
 
-  // Uploads a first frame for video families to the connected server.
-  async function uploadFirstFrame(
-    file: File,
-    target: 'firstFrame' | 'identityImage' = 'firstFrame',
-  ) {
-    if (connectionState !== 'connected') {
-      notify('ComfyUI 서버 연결을 확인해 주세요');
-      return false;
+  // Opens the workflow of a job. `all` restores everything it ran with, its seeds fixed, so
+  // the same result comes again; `seed` keeps the current entries and fixes only the seeds.
+  function openWorkflowRun(job: Job, restore: 'all' | 'seed' = 'all') {
+    const name = job.settings.workflowName;
+    if (!name) return false;
+    const run = job.settings.workflowRun;
+    setWorkflowPath(name);
+    if (run) {
+      const seeds = run.seeds || {};
+      const fixed = Object.fromEntries(Object.keys(seeds).map((id) => [id, false]));
+      setWorkflowInputs((all) => {
+        const current = all[name] || emptyInputs;
+        const pinned = {
+          ...current,
+          random: { ...current.random, ...fixed },
+        };
+        return {
+          ...all,
+          [name]:
+            restore === 'seed'
+              ? { ...pinned, values: { ...current.values, ...seeds } }
+              : {
+                  ...pinned,
+                  values: { ...run.values, ...seeds },
+                  loras: run.loras || [],
+                  // The prompts in the values were written from these requests.
+                  intents: { ...current.intents, ...run.intents },
+                  converted: { ...current.converted, ...run.intents },
+                },
+        };
+      });
     }
+    notify(
+      !run
+        ? '워크플로를 열었어요. 이 기록에는 입력한 값이 없어요'
+        : restore === 'seed'
+          ? 'Seed를 고정했어요'
+          : '생성에 사용한 값으로 워크플로를 열었어요',
+    );
+    return true;
+  }
+
+  // Runs a job's workflow again with new seeds, or smaller sizes after running out of memory.
+  // The workflow is compiled from its saved file, so a result from the history works too.
+  async function rerunWorkflow(job: Job, change: 'variation' | 'smaller') {
+    const name = job.settings.workflowName;
+    const run = job.settings.workflowRun;
+    if (!name || !run || !info) return false;
     try {
-      const image = await uploadImage(connection.base, file, 'video', newId());
-      setSettings((prev) => ({ ...prev, [target]: { base: connection.base, image } }));
-      return true;
+      const document = await loadWorkflow(connection.base, name);
+      const saved = compileWorkflow(document, info, { ...run.values, ...run.seeds });
+      const values = rerunValues(saved.sources, run, change, randomSeed);
+      if (!values) {
+        notify(
+          change === 'smaller'
+            ? '이 워크플로에는 줄일 수 있는 크기 입력이 없어요'
+            : '이 워크플로에는 Seed 입력이 없어요',
+        );
+        return false;
+      }
+      const { graph, sources } = compileWorkflow(document, info, values);
+      const seeds = runSeeds(sources, values);
+      const next = {
+        ...run,
+        values: Object.fromEntries(Object.entries(values).filter(([id]) => !(id in seeds))),
+        seeds,
+      };
+      return await generate(
+        workflowSettings(
+          addLoras(graph, run.loras || []),
+          name,
+          next,
+          job.settings.positive,
+          job.settings.originalIntent,
+        ),
+      );
     } catch (error) {
       notify((error as Error).message);
       return false;
     }
   }
 
-  const [preparing, setPreparing] = useState(false);
-  const [prepareError, setPrepareError] = useState<{
-    task: CreateTask;
-    message: string;
-    preview: boolean;
-  }>();
-  const prepareAbort = useRef<AbortController | null>(null);
-
-  // This work belongs to the studio so it survives navigation from the create screen.
-  async function startCreate({
-    idea,
-    photo,
-    attachmentId,
-    count = 1,
-    preview = false,
-  }: {
-    idea: string;
-    photo?: File;
-    attachmentId?: string;
-    count?: number;
-    preview?: boolean;
-  }) {
-    if (prepareAbort.current || submitLock.current) return false;
-    const start = settingsRef.current;
-    const kind = createTask(start);
-    const base = connection.base;
-    const source = photo ? undefined : createSource(start, base);
-    const key = createPromptKey(start, idea, base, attachmentId);
-    const candidate = createPrompts[kind]?.key === key ? createPrompts[kind] : undefined;
-    const controller = new AbortController();
-    const { signal } = controller;
-    prepareAbort.current = controller;
-    setPreparing(true);
-    setPrepareError(undefined);
-
-    try {
-      if (connectionState !== 'connected') throw new Error('ComfyUI 서버 연결을 확인해 주세요');
-      const entry = selectedEntry(start, info, familyAssignments);
-      if (!entry) throw new Error('생성할 모델을 선택해 주세요');
-      if ((kind === 'edit' || start.createTask === 'video') && !photo && !source)
-        throw new Error(
-          kind === 'edit' ? '편집할 원본을 선택해 주세요' : '첫 프레임을 선택해 주세요',
-        );
-      if (source && source.base !== base)
-        throw new Error('원본이 저장된 ComfyUI 서버에 연결하거나 다른 이미지를 선택해 주세요');
-
-      const automatic = generationProfile(entry.family).automatic;
-      if (automatic && (photo || source) && !automatic.bindings.some((b) => b.key === 'photo'))
-        throw new Error('이 모델의 템플릿은 사진 입력을 지원하지 않아요');
-
-      const convert = preview || (!candidate && Boolean(idea.trim() || (photo && !source)));
-      const encoder = convert ? assistEncoder(info, textEncoder) : null;
-      if (convert && !encoder) throw new Error(NO_TEXT_ENCODER);
-
-      const image = photo
-        ? (candidate?.uploaded ?? (await uploadImage(base, photo, 'assist', newId(), signal)))
-        : source?.image;
-      signal.throwIfAborted();
-
-      const mode: AssistMode = !image
-        ? 'write'
-        : kind === 'video'
-          ? 'motion'
-          : kind === 'edit' || entry.family === 'qwen21'
-            ? 'edit'
-            : 'remake';
-      const video = kind === 'video' ? videoOptions(start) : undefined;
-      let text = candidate?.text ?? start.positive;
-      if (encoder) {
-        const activeLoras = start.loras.filter((lora) => lora.model || lora.clip);
-        const names = options(info, 'LoraLoaderModelOnly', 'lora_name').concat(
-          options(info, 'LoraLoader', 'lora_name'),
-        );
-        const metadata = await Promise.all(
-          activeLoras.map(async (lora) => {
-            const name = lora.name.replaceAll('\\', '/').split('/').pop() || lora.name;
-            try {
-              return (await fetchLoraList(base, { search: name.replace(/\.[^.]+$/, '') }, signal))
-                .items;
-            } catch {
-              return [];
-            }
-          }),
-        );
-        signal.throwIfAborted();
-        const triggers = [
-          ...new Set(
-            activeLoras.flatMap((lora, i) =>
-              extractLoraTriggerWords(lora.name, metadata[i], names),
-            ),
-          ),
-        ];
-        text = await writePrompt(
-          base,
-          encoder,
-          {
-            mode,
-            idea,
-            family: entry.family,
-            model: entry.name,
-            loras: activeLoras,
-            canvas: { width: start.width, height: start.height, seconds: video?.seconds },
-            referenceVideo: entry.family === 'minimax_h3' && /ref2v/i.test(entry.name),
-            triggers,
-            audio: video?.audio && (!automatic || automatic.assets.audioVae.length > 0),
-          },
-          image,
-          signal,
-        );
-        signal.throwIfAborted();
-      }
-      if (preview) {
-        setCreatePrompt(kind, { key, text, ...(photo && { uploaded: image }) });
-        return true;
-      }
-      if (!text.trim()) throw new Error('한국어 의도나 실행할 프롬프트를 입력해 주세요');
-      if (connectionRef.current.base !== base)
-        throw new Error('서버 연결이 변경됐어요. 연결을 확인하고 다시 시도해 주세요');
-
-      const next: Generation = {
-        ...start,
-        createTask: kind === 'image' && entry.family === 'qwen21' && image ? 'edit' : kind,
-        originalIntent: idea.trim() ? idea : undefined,
-        positive: text,
-        workflow: null,
-        upscale: null,
-      };
-      if (image && kind === 'video') next.firstFrame = { base, image };
-      if (kind === 'video') {
-        delete next.editSource;
-        delete next.editSourceBase;
-        delete next.editReferences;
-      } else {
-        delete next.firstFrame;
-        delete next.identityImage;
-        next.identityLock = false;
-      }
-      if (image && kind !== 'video') {
-        next.editSource = image;
-        next.editSourceBase = base;
-        if (photo || kind === 'edit') next.referenceStrength ??= 0.65;
-      }
-      if (photo && kind !== 'video') {
-        const multiple = generationProfile(entry.family).multiple;
-        next.width = Math.max(64, Math.round(next.width / multiple) * multiple);
-        next.height = Math.max(64, Math.round(next.height / multiple) * multiple);
-      }
-
-      const ok =
-        count > 1 ? await enqueueBatch(count, next, false) : await generate(next, undefined, false);
-      if (ok)
-        setSettings((current) => (current === start ? { ...current, positive: text } : current));
-      else if (encoder) setCreatePrompt(kind, { key, text, ...(photo && { uploaded: image }) });
-      return ok;
-    } catch (error) {
-      if (!signal.aborted) {
-        const message = (error as Error).message;
-        setPrepareError({ task: kind, message, preview });
-        notify(message);
-      }
-      return false;
-    } finally {
-      prepareAbort.current = null;
-      setPreparing(false);
-    }
-  }
-
-  function cancelPreparing() {
-    prepareAbort.current?.abort();
-  }
-
-  function settingsForTask(prev: Generation, kind: CreateTask, fromPhoto = false): Generation {
-    const list = catalog(info, familyAssignments, modelOrder).filter((entry) =>
-      acceptsCreateTask(entry.family, kind),
-    );
-    const match = list.find(
-      (entry) =>
-        entry.name === prev.model &&
-        entry.family === prev.architecture &&
-        entry.loader === prev.modelLoader,
-    );
-    const qwen = kind === 'edit' && list.find((entry) => entry.family === 'qwen21');
-    const entry = fromPhoto && qwen && prev.createTask !== 'edit' ? qwen : match || qwen || list[0];
-    const next = entry
-      ? selectModel(prev, entry, info, familyAssignments)
-      : {
-          ...prev,
-          architecture:
-            kind === 'video'
-              ? ('ltx2' as const)
-              : kind === 'edit'
-                ? ('qwen21' as const)
-                : ('flux' as const),
-          model: '',
-          loras: [],
-        };
-    return { ...next, createTask: kind, workflow: null, upscale: null, originalIntent: undefined };
-  }
-
-  function selectCreateTask(kind: CreateTask) {
-    const current = settingsRef.current;
-    if (current.createTask === kind) return;
-    const same = createTask(current) === kind;
-    if (same && !current.createTask && kind !== 'image') {
-      if (!{ edit: editIdea, video: videoIdea }[kind]) setIdeaForTask(kind, imageIdea);
-      if (!{ edit: editAttachment, video: videoAttachment }[kind])
-        setAttachmentForTask(kind, imageAttachment);
-    }
-    if (!same) setTaskSettings((all) => ({ ...all, [createTask(current)]: current }));
-    setSettings((prev) => {
-      if (!same && taskSettings[kind]) return settingsForTask(taskSettings[kind], kind);
-      const next = settingsForTask(prev, kind, !same);
-      if (same) return next;
-      return {
-        ...next,
-        positive: '',
-        editSource: undefined,
-        editSourceBase: undefined,
-        editReferences: undefined,
-        firstFrame: null,
-        identityImage: null,
-        identityLock: false,
-      };
-    });
-  }
-
-  function sourceSize(s: Generation, width: number, height: number) {
-    if (isVideoFamily(s.architecture))
-      return isH3ErosTurbo(s.architecture, s.model)
-        ? fitH3ErosTurboSize(width, height)
-        : generationProfile(s.architecture).videoControls!.fit(width, height);
-    return limitPhotoSize(width, height);
-  }
-
-  function startFromImage(job: Job, kind: 'edit' | 'video', openTask = true) {
+  // Puts a saved image into the chosen workflow's input image (see WorkflowRunner).
+  function sendImageToWorkflow(job: Job) {
     const image = job.images[0];
     if (!image || job.video) return false;
-    const current = settingsRef.current;
-    const oldTask = createTask(current);
-    if (openTask && oldTask !== kind) setTaskSettings((all) => ({ ...all, [oldTask]: current }));
-    setAttachmentForTask(openTask ? kind : draftTask, null);
-    setSettings((prev) => {
-      const next = openTask
-        ? settingsForTask(oldTask === kind ? prev : (taskSettings[kind] ?? prev), kind, true)
-        : prev;
-      const { width, height } = baseSettings(job.settings);
-      const size = sourceSize(next, width, height);
-      return {
-        ...next,
-        ...size,
-        ...(openTask && {
-          positive: kind === 'video' ? job.settings.positive : '',
-          ...(kind === 'video' &&
-            job.settings.positive.trim() && { negative: job.settings.negative }),
-          identityImage: null,
-          identityLock: false,
-        }),
-        editSource: kind === 'edit' ? image : undefined,
-        editSourceBase: kind === 'edit' ? job.base : undefined,
-        editReferences: undefined,
-        firstFrame: kind === 'video' ? { base: job.base, image } : null,
-      };
-    });
-    setCreateFocus(true);
+    setWorkflowImage({ base: job.base, value: imageValue(image) });
+    if (!workflowPath) notify('워크플로를 고르면 이 이미지를 입력으로 넣어요');
     return true;
   }
 
-  function reuseCreateSettings(job: Job) {
-    const next = reusableSettings(job.settings);
-    if (next.editSource) next.editSourceBase ??= job.base;
-    const kind = createTask(next);
-    const current = settingsRef.current;
-    const oldTask = createTask(current);
-    if (oldTask !== kind) setTaskSettings((all) => ({ ...all, [oldTask]: current }));
-    next.createTask = kind === 'video' && !next.firstFrame ? undefined : kind;
-    next.random = false;
-    setAttachmentForTask(next.createTask ? kind : 'image', null);
-    setIdeaForTask(next.createTask ? kind : 'image', next.originalIntent ?? '');
-    setCreatePrompt(
-      kind,
-      next.originalIntent
-        ? {
-            key: createPromptKey(next, next.originalIntent, connection.base),
-            text: next.positive,
-          }
-        : undefined,
-    );
-    setSettings(next);
-    notify('생성 설정을 불러왔어요');
+  // Adds a LoRA after the chosen workflow's own LoRA, or updates its strength.
+  function addWorkflowLora(name: string, strength: number) {
+    const path = workflowPath;
+    if (!path) {
+      notify('만들기에서 LoRA 노드가 있는 워크플로를 먼저 선택해 주세요');
+      return false;
+    }
+    setWorkflowInputs((all) => {
+      const current = all[path] || emptyInputs;
+      const loras = current.loras || [];
+      return {
+        ...all,
+        [path]: {
+          ...current,
+          loras: loras.some((l) => l.name === name)
+            ? loras.map((l) => (l.name === name ? { ...l, strength } : l))
+            : [...loras, { name, strength }],
+        },
+      };
+    });
+    notify(`${name.split(/[\\/]/).pop()} LoRA를 강도 ${strength}로 워크플로에 추가했어요`);
+    return true;
   }
 
   function removeFromQueue(id: string) {
@@ -1085,10 +639,6 @@ function useStudioState() {
     if (target) {
       void cancel(target);
     }
-  }
-
-  function moveQueueItem() {
-    notify('서버 대기열은 등록된 순서대로 실행돼요');
   }
 
   async function clearQueue() {
@@ -1115,34 +665,6 @@ function useStudioState() {
       all.map((j) => (pendingJobs.some((p) => p.id === j.id) ? { ...j, status: 'cancelled' } : j)),
     );
     notify(`대기열의 ${pendingJobs.length}개 작업을 모두 취소했어요`);
-  }
-
-  async function enqueueBatch(count: number, base = settings, updateSettings = true) {
-    if (submitLock.current) return false;
-    submitLock.current = true;
-    setBusy(true);
-    const validCount = Math.max(1, Math.round(count));
-    let successCount = 0;
-    try {
-      for (let i = 0; i < validCount; i++) {
-        const snap = structuredClone(base);
-        if (snap.random && !snap.workflow) snap.seed = randomSeed();
-        else if (!snap.workflow && i > 0) snap.seed = randomSeed();
-        const ok = await submitSingleJob(snap, i > 0, undefined, updateSettings);
-        if (ok) {
-          successCount++;
-        } else {
-          break;
-        }
-      }
-      if (successCount > 0) {
-        notify(`ComfyUI 서버 대기열에 ${successCount}건을 일괄 등록했어요`);
-      }
-      return successCount > 0;
-    } finally {
-      submitLock.current = false;
-      setBusy(false);
-    }
   }
 
   async function checkSubmission(job: Job): Promise<boolean> {
@@ -1222,26 +744,6 @@ function useStudioState() {
       notify((error as Error).message);
       throw error;
     }
-  }
-
-  function pinSeed(seed: number) {
-    setSettings((s) => ({ ...s, seed, random: false }));
-    notify(`Seed ${seed}번으로 고정했어요`);
-  }
-
-  function generateVariation(baseJob: Job) {
-    const next = baseSettings(structuredClone(baseJob.settings));
-    next.seed = randomSeed();
-    next.random = true;
-    void generate(next);
-  }
-
-  function generateUpscale(baseJob: Job, model: string, scale: number, refine: number) {
-    const source = baseJob.images[0];
-    if (!source) return;
-    const next = upscaleSettings(structuredClone(baseJob.settings), source, model, scale, refine);
-    void generate(next);
-    notify(`${next.width} × ${next.height}로 업스케일을 등록했어요`);
   }
 
   async function shareImage(job: Job) {
@@ -1331,8 +833,6 @@ function useStudioState() {
         setGallery((prev) =>
           prev ? { ...prev, files: prev.files.filter((f) => !removed.has(galleryKey(f))) } : prev,
         );
-        // Scenario cuts that showed those files would otherwise point at nothing.
-        setScenarios((all) => pruneDeletedOutputs(all, GALLERY_BASE, removed));
         // Forget local records of those files so the create screen stops showing them.
         setJobs((all) =>
           all.filter(
@@ -1557,34 +1057,18 @@ function useStudioState() {
   const active = runningJob || queuedJob || null;
   const serverQueue = jobs.filter((j) => j.status === 'queued');
   return {
-    settings,
-    setSettings,
-    createAttachment,
-    setCreateAttachment: (value: CreateAttachment | null) => setAttachmentForTask(draftTask, value),
-    createIdea,
-    setCreateIdea: (value: string) => setIdeaForTask(draftTask, value),
-    createFocus,
-    setCreateFocus,
-    createPrompt: createPrompts[task],
-    setCreatePrompt: (value: CreatePrompt | undefined) => setCreatePrompt(task, value),
-    defaultPrompts,
-    setDefaultPrompts,
-    promptAssemble,
-    setPromptAssemble,
     textEncoder,
     setTextEncoder,
-    selectedAssembleId,
-    setSelectedAssembleId,
-    modelOrder,
-    setModelOrder,
+    workflowPath,
+    setWorkflowPath,
+    workflowInputs,
+    setWorkflowInputs,
+    workflowImage,
+    setWorkflowImage,
     exampleDefaults,
     setExampleDefaults,
     jobs,
     setJobs,
-    scenarios,
-    setScenarios,
-    scenarioAction,
-    runScenarioAction,
     connection,
     connectionState,
     connectionError,
@@ -1593,38 +1077,23 @@ function useStudioState() {
     setFamilyAssignments,
     reconnect,
     refreshModels,
-    automaticProfiles,
-    applyProfileStatus,
-    referenceAttached,
-    setReferenceAttached,
     connect,
     notice,
     notify,
     online,
     socketState,
     generate,
-    uploadFirstFrame,
-    startCreate,
-    preparing,
-    prepareError: prepareError?.task === task ? prepareError : undefined,
-    cancelPreparing,
-    selectCreateTask,
-    startFromImage,
-    reuseCreateSettings,
-    sourceSize,
+    openWorkflowRun,
+    rerunWorkflow,
+    sendImageToWorkflow,
+    addWorkflowLora,
     checkSubmission,
     busy,
     active,
     cancel,
-    clientQueue: serverQueue,
     serverQueue,
     removeFromQueue,
-    moveQueueItem,
     clearQueue,
-    enqueueBatch,
-    pinSeed,
-    generateVariation,
-    generateUpscale,
     shareImage,
     toggleFavorite,
     recordJobSize,

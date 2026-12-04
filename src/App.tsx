@@ -1,6 +1,6 @@
-import { lazy, Suspense, useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation, Link } from 'react-router-dom';
-import { Sparkles, Images, Settings2, WifiOff, Check, Box, Clapperboard } from 'lucide-react';
+import { Sparkles, Images, Settings2, WifiOff, Check, Box } from 'lucide-react';
 import { StudioProvider, useStudio } from './studio';
 import { IconButton } from './components/ui';
 import { HeaderSlotProvider } from './components/HeaderActions';
@@ -11,10 +11,8 @@ import Settings from './screens/Settings';
 import { usePwa } from './pwa';
 import { SyncConflicts } from './components/SyncConflicts';
 import { DatabaseStateProvider, useDatabaseStatus } from './db-state';
-const Scenario = lazy(() => import('./screens/Scenario'));
 const nav = [
   { path: '/create', label: '만들기', icon: Sparkles },
-  { path: '/scenario', label: '시나리오', icon: Clapperboard },
   { path: '/models', label: '모델', icon: Box },
   { path: '/gallery', label: '기록', icon: Images },
   { path: '/settings', label: '설정', icon: Settings2 },
@@ -222,21 +220,6 @@ function Shell() {
             <Routes>
               <Route path="/create" element={<Create />} />
               <Route path="/video" element={<Navigate to="/create" replace />} />
-              <Route
-                path="/scenario"
-                element={
-                  <Suspense
-                    fallback={
-                      <div role="status" className="mx-auto max-w-[1140px] p-4 sm:p-5">
-                        <span className="sr-only">시나리오 불러오는 중</span>
-                        <div className="h-24 animate-pulse rounded-xl bg-stone" />
-                      </div>
-                    }
-                  >
-                    <Scenario />
-                  </Suspense>
-                }
-              />
               <Route path="/models" element={<ModelLibrary />} />
               <Route path="/loras" element={<Navigate to="/models?tab=lora" replace />} />
               <Route path="/gallery" element={<Gallery />} />

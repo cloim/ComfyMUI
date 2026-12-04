@@ -8,7 +8,6 @@
     "build": "tsc -b && vite build",
     "start": "node server.mjs",
     "test": "vitest run",
-    "test:real": "vitest run --config vitest.real.config.ts",
     "test:e2e": "playwright test",
     "format": "prettier --write src tests scripts/*.mjs server.mjs *.ts *.json index.html public/*.webmanifest"
   },

@@ -7,28 +7,18 @@ import {
   Clock3,
   Pin,
   Sparkles,
-  Maximize2,
   Share2,
   Trash2,
-  Film,
-  Pencil,
+  ImageDown,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import {
-  type Generation,
-  type Job,
-  jobFile as resultFile,
-  jobSize,
-  reusableSettings,
-} from '../domain';
-import { videoOptions } from '../ltx';
-import { classifyJobError, jobStageLabel, lowerMemorySettings } from '../job-recovery';
+import { type Job, jobFile as resultFile, jobSize } from '../domain';
+import { classifyJobError, jobStageLabel } from '../job-recovery';
 import { imageUrl } from '../api';
 import { useStudio } from '../studio';
 import { calculateRemainingEstimate, jobsAhead } from '../estimate';
 import { IconButton, Spinner, Modal } from './ui';
 import { ImageViewer } from './ImageViewer';
-import { UpscaleDialog } from './UpscaleDialog';
 import { SetPreviewModal } from './SetPreviewModal';
 // `fallback` is the latest completed job, shown while `job` has no image yet (running, failed or cancelled).
 // `video` sets the empty state copy before the first job.
@@ -59,29 +49,26 @@ export function Result({
     generate,
     busy,
     livePreviewUrl,
-    pinSeed,
-    generateVariation,
-    generateUpscale,
+    openWorkflowRun,
+    rerunWorkflow,
+    sendImageToWorkflow,
     shareImage,
     jobs,
-    clientQueue,
-    info,
     reconnect,
     checkSubmission,
-    startFromImage,
-    reuseCreateSettings,
     recordJobSize,
   } = useStudio();
   // The size of the shown file as loaded, which a workflow job only knows this way.
   const [measured, setMeasured] = useState<{ src: string; width: number; height: number } | null>(
     null,
   );
-  const [upscaling, setUpscaling] = useState(false);
+  // A run that needs a confirmation first: a retry that may duplicate a request, or a
+  // smaller retry after running out of memory.
   const [plan, setPlan] = useState<{
     title: string;
-    settings: Generation;
     warning: string;
     uncertain?: boolean;
+    run: () => Promise<unknown>;
   } | null>(null);
   const active = job && ['submitting', 'queued', 'running'].includes(job.status);
   const queuedCount = job ? jobsAhead(jobs, job).length : 0;
@@ -95,7 +82,7 @@ export function Result({
         if (!(await checkSubmission(job)))
           setPlan({
             title: '새 요청으로 다시 생성',
-            settings: { ...reusableSettings(job.settings), random: false },
+            run: () => generate(job.settings),
             warning:
               '기존 요청이 이미 완료됐거나 서버에 남아 있을 수 있어요. 기록을 확인한 뒤 새 요청을 보내세요. 중복 생성될 수 있어요',
             uncertain: true,
@@ -118,8 +105,15 @@ export function Result({
   const generatedImage = Boolean(shown) && !shownVideo;
   const canExpand = !active && !imageFailed && generatedImage;
   const fromWorkflow = Boolean(job?.settings.workflowName);
-  // A workflow sets its own length and steps, so the profile values do not apply.
-  const clip = job?.video && !fromWorkflow ? videoOptions(job.settings) : null;
+  // Records made before workflows replaced the model presets keep their length and steps.
+  const clip =
+    job?.video && !fromWorkflow && job.settings.seconds
+      ? { seconds: job.settings.seconds, fps: job.settings.fps ?? 24 }
+      : null;
+  // A job can run again only from its graph; records of the model presets have none.
+  const rerunnable = Boolean(job?.settings.workflow);
+  const run = job?.settings.workflowRun;
+  const seeds = Object.values(run?.seeds || {});
   const shownSize = shown ? (measured?.src === source ? measured : jobSize(shown)) : undefined;
   const size = job && job === shown ? shownSize : job && jobSize(job);
   function measure(width: number, height: number) {
@@ -132,27 +126,18 @@ export function Result({
     : compact
       ? '4 / 3'
       : '3 / 4';
+  // A saved image goes into the chosen workflow's input image, e.g. an upscale workflow.
   const imageActions = (imageJob: Job) => (
-    <>
-      <Link
-        to="/create"
-        onClick={(event) => {
-          if (!startFromImage(imageJob, 'edit')) event.preventDefault();
-        }}
-        className="btn-secondary min-w-[112px] flex-1"
-      >
-        <Pencil size={14} aria-hidden="true" />이 이미지 편집
-      </Link>
-      <Link
-        to="/create"
-        onClick={(event) => {
-          if (!startFromImage(imageJob, 'video')) event.preventDefault();
-        }}
-        className="btn-secondary min-w-[112px] flex-1"
-      >
-        <Film size={14} aria-hidden="true" />이 이미지로 영상
-      </Link>
-    </>
+    <Link
+      to="/create"
+      onClick={(event) => {
+        if (!sendImageToWorkflow(imageJob)) event.preventDefault();
+      }}
+      className="btn-secondary min-w-[112px] flex-1"
+    >
+      <ImageDown size={14} aria-hidden="true" />
+      워크플로에 넣기
+    </Link>
   );
   const labels = {
     submitting: '요청을 보내고 있어요',
@@ -326,9 +311,9 @@ export function Result({
               )}
               {!estimate && (
                 <span className="text-2xs text-muted">
-                  {job!.settings.workflow || job!.settings.upscale
-                    ? '이 작업은 예상 시간을 제공하지 않아요'
-                    : '예상 시간을 계산할 기록이 부족해요'}
+                  {fromWorkflow
+                    ? '같은 워크플로의 완료 기록이 쌓이면 예상 시간을 알려 드려요'
+                    : '이 작업은 예상 시간을 제공하지 않아요'}
                 </span>
               )}
               {queuedCount > 0 && (
@@ -402,35 +387,32 @@ export function Result({
               {job.error}
             </p>
           )}
-          {job.status === 'error' &&
-            recovery === 'memory' &&
-            !job.settings.workflow &&
-            !job.settings.upscale && (
-              <button
-                className="btn-secondary"
-                disabled={busy || regenerating}
-                onClick={() =>
-                  setPlan({
-                    title: '해상도 낮춰 재시도',
-                    settings: lowerMemorySettings(job.settings),
-                    warning:
-                      '해상도를 줄이고 배치 수를 1로 바꿔 메모리 사용을 줄여요. Seed와 프롬프트는 유지해요',
-                  })
-                }
-              >
-                해상도 낮춰 재시도
-              </button>
-            )}
-          {job.status === 'error' && recovery === 'model' && !job.settings.workflow && (
+          {job.status === 'error' && recovery === 'memory' && run && (
+            <button
+              className="btn-secondary"
+              disabled={busy || regenerating}
+              onClick={() =>
+                setPlan({
+                  title: '크기 줄여 재시도',
+                  run: () => rerunWorkflow(job, 'smaller'),
+                  warning:
+                    '워크플로의 너비와 높이 입력을 약 3/4로 줄여 메모리 사용을 줄여요. Seed와 프롬프트는 유지해요',
+                })
+              }
+            >
+              크기 줄여 재시도
+            </button>
+          )}
+          {job.status === 'error' && recovery === 'model' && fromWorkflow && (
             <Link
               className="btn-secondary"
               to="/create"
               onClick={() => {
-                reuseCreateSettings(job);
+                openWorkflowRun(job);
                 reconnect();
               }}
             >
-              모델·설치 목록 다시 확인
+              워크플로와 설치 목록 다시 확인
             </Link>
           )}
           {job.status === 'error' && recovery === 'connection' && !job.submissionUncertain && (
@@ -456,7 +438,7 @@ export function Result({
               {regenerating && <Spinner />}서버 작업 확인
             </button>
           )}
-          {['error', 'cancelled'].includes(job.status) && (
+          {['error', 'cancelled'].includes(job.status) && rerunnable && (
             <button
               disabled={regenerating || busy}
               className="btn-secondary"
@@ -469,41 +451,44 @@ export function Result({
             <>
               <div className="flex flex-wrap gap-1.5">
                 {!job.video && job.images[0] && imageActions(job)}
-                {/* A workflow job keeps its settings in the workflow, not in the profile. */}
-                {!job.settings.workflow && (
-                  <>
-                    <Link
-                      to="/create"
-                      onClick={() => reuseCreateSettings(job)}
-                      className="btn-secondary flex-1 min-w-[112px]"
-                    >
-                      <RotateCcw size={14} />
-                      설정 재사용
-                    </Link>
-                    <button
-                      className="btn-secondary flex-1 min-w-[112px]"
-                      onClick={() => pinSeed(job.settings.seed)}
-                    >
-                      <Pin size={14} />이 Seed 고정
-                    </button>
-                    <button
-                      className="btn-secondary flex-1 min-w-[112px]"
-                      onClick={() => generateVariation(job)}
-                    >
-                      <Sparkles size={14} />
-                      변형 생성
-                    </button>
-                  </>
+                {fromWorkflow && (
+                  <Link
+                    to="/create"
+                    onClick={() => openWorkflowRun(job)}
+                    className="btn-secondary flex-1 min-w-[112px]"
+                  >
+                    <RotateCcw size={14} />
+                    설정 재사용
+                  </Link>
+                )}
+                {seeds.length > 0 && (
+                  <Link
+                    to="/create"
+                    onClick={() => openWorkflowRun(job, 'seed')}
+                    className="btn-secondary flex-1 min-w-[112px]"
+                  >
+                    <Pin size={14} />이 Seed 고정
+                  </Link>
+                )}
+                {seeds.length > 0 && (
+                  <button
+                    className="btn-secondary flex-1 min-w-[112px]"
+                    disabled={busy || regenerating}
+                    onClick={async () => {
+                      setRegenerating(true);
+                      try {
+                        await rerunWorkflow(job, 'variation');
+                      } finally {
+                        setRegenerating(false);
+                      }
+                    }}
+                  >
+                    <Sparkles size={14} />
+                    변형 생성
+                  </button>
                 )}
                 {!job.video && (
                   <>
-                    <button
-                      className="btn-secondary flex-1 min-w-[112px]"
-                      onClick={() => setUpscaling(true)}
-                    >
-                      <Maximize2 size={14} />
-                      업스케일
-                    </button>
                     <button
                       className="btn-secondary flex-1 min-w-[112px]"
                       onClick={() => setPreviewModalOpen(true)}
@@ -563,16 +548,22 @@ export function Result({
                       </dd>
                     </div>
                   )}
-                  <div>
-                    <dt className="font-semibold">실제 프롬프트</dt>
-                    <dd className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-                      {job.settings.workflow
-                        ? job.settings.positive ||
-                          job.settings.workflowName ||
-                          '가져온 API 워크플로'
-                        : job.settings.positive}
-                    </dd>
-                  </div>
+                  {job.settings.workflowName && (
+                    <div>
+                      <dt className="font-semibold">워크플로</dt>
+                      <dd className="[overflow-wrap:anywhere]">
+                        {job.settings.workflowName.replace(/\.json$/i, '')}
+                      </dd>
+                    </div>
+                  )}
+                  {job.settings.positive && (
+                    <div>
+                      <dt className="font-semibold">실제 프롬프트</dt>
+                      <dd className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                        {job.settings.positive}
+                      </dd>
+                    </div>
+                  )}
                   {!!job.settings.loras.length && (
                     <div>
                       <dt className="font-semibold">LoRA 강도</dt>
@@ -581,7 +572,7 @@ export function Result({
                           {job.settings.loras.map((lora, index) => (
                             <li key={`${lora.name}-${index}`} className="[overflow-wrap:anywhere]">
                               {lora.name} · 모델 {lora.model}
-                              {job.settings.architecture === 'flux' && ` · CLIP ${lora.clip}`}
+                              {lora.clip ? ` · CLIP ${lora.clip}` : ''}
                             </li>
                           ))}
                         </ul>
@@ -589,7 +580,9 @@ export function Result({
                     </div>
                   )}
                 </dl>
-                <p className="mt-1.5 font-mono text-2xs text-muted">Seed {job.settings.seed}</p>
+                <p className="mt-1.5 font-mono text-2xs text-muted [overflow-wrap:anywhere]">
+                  Seed {seeds.length ? seeds.join(', ') : job.settings.seed}
+                </p>
               </details>
             </>
           )}
@@ -597,9 +590,6 @@ export function Result({
       )}
       {showingFallback && !active && generatedImage && shown && (
         <div className="flex flex-wrap gap-1.5">{imageActions(shown)}</div>
-      )}
-      {job?.status === 'complete' && !job.video && (
-        <UpscaleDialog job={job} open={upscaling} onClose={() => setUpscaling(false)} />
       )}
       <Modal
         title={plan?.title || '생성 설정 확인'}
@@ -623,7 +613,7 @@ export function Result({
                     setPlan(null);
                     return;
                   }
-                  await generate(plan.settings);
+                  await plan.run();
                   setPlan(null);
                 } catch (error) {
                   notify((error as Error).message);
@@ -637,28 +627,7 @@ export function Result({
           </>
         }
       >
-        {plan && (
-          <div className="flex flex-col gap-3 text-xs leading-relaxed">
-            <p>{plan.warning}</p>
-            <dl className="grid grid-cols-2 gap-2 rounded-xl bg-paper p-4">
-              <dt>해상도</dt>
-              <dd className="text-right font-mono">
-                {job?.settings.width} × {job?.settings.height} → {plan.settings.width} ×{' '}
-                {plan.settings.height}
-              </dd>
-              <dt>Steps</dt>
-              <dd className="text-right font-mono">
-                {job?.settings.steps} → {plan.settings.steps}
-              </dd>
-              <dt>배치 수</dt>
-              <dd className="text-right font-mono">
-                {job?.settings.batch} → {plan.settings.batch}
-              </dd>
-              <dt>Seed</dt>
-              <dd className="break-all text-right font-mono">{plan.settings.seed}</dd>
-            </dl>
-          </div>
-        )}
+        {plan && <p className="text-xs leading-relaxed">{plan.warning}</p>}
       </Modal>
       <ImageViewer
         src={source}

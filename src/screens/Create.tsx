@@ -1,677 +1,26 @@
-import { useDatabaseState } from '../db-state';
-import { useState, useEffect, useRef, type ComponentProps, type RefObject } from 'react';
-import {
-  SlidersHorizontal,
-  Trash2,
-  WandSparkles,
-  ChevronDown,
-  ArrowLeftRight,
-  Upload,
-  ListOrdered,
-  X,
-  Film,
-} from 'lucide-react';
+import { useState } from 'react';
+import { Trash2, ListOrdered } from 'lucide-react';
 import { useStudio, useStudioSelector } from '../studio';
-import {
-  options,
-  FINISH_SCALES,
-  finishDefaults,
-  preferredUpscaleModel,
-  type Generation,
-  type Job,
-} from '../domain';
-import {
-  Field,
-  Section,
-  Numeric,
-  Modal,
-  SelectControl,
-  IconButton,
-  Spinner,
-  HelpTip,
-  modifiedField,
-} from '../components/ui';
+import type { Job } from '../domain';
+import { Modal, IconButton } from '../components/ui';
 import { Result } from '../components/Result';
-import { PromptHelper } from '../components/PromptHelper';
-import { DraftTextarea } from '../components/DraftField';
-import ModelPanel from '../components/ModelPanel';
-import { StartPanel } from '../components/StartPanel';
-import { CreateLoras } from '../components/CreateLoras';
-import { createTask, createTasks } from '../create-task';
-import { isVideoFamily, families, qualityProfileForModel } from '../models';
-import { imageUrl } from '../api';
-import { videoOptions } from '../ltx';
-import { fitH3ErosTurboSize, isH3ErosTurbo } from '../h3';
-import { generationProfile } from '../generation-profiles';
 import { WorkflowRunner } from '../components/WorkflowRunner';
 
-const POSITIVE_HEIGHT_KEY = 'cm-prompt-height';
-const NEGATIVE_HEIGHT_KEY = 'cm-negative-prompt-height';
-
-function usePersistedTextareaHeight(
-  ref: RefObject<HTMLTextAreaElement | null>,
-  key: string,
-  min: number,
-  max: number,
-  active = true,
-) {
-  const [height, setHeight] = useDatabaseState<number | null>(key, null, {
-    migrate: (value) =>
-      typeof value === 'number' && Number.isFinite(value) && value >= min
-        ? Math.min(value, max)
-        : null,
-  });
-  const lastSaved = useRef<number | null>(height);
-
-  useEffect(() => {
-    if (!active) return;
-    const el = ref.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => {
-      if (!el.style.height || el.offsetHeight === 0) return;
-      const raw = Number.parseFloat(el.style.height);
-      if (!Number.isFinite(raw)) return;
-      const clamped = Math.min(Math.max(Math.round(raw), min), max);
-      if (clamped !== lastSaved.current) {
-        lastSaved.current = clamped;
-        setHeight(clamped);
-      }
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [ref, key, min, max, active]);
-
-  return height ? { height: `${height}px` } : undefined;
-}
-
+// The create screen runs ComfyUI workflows saved on the server. A new kind of generation
+// is made as a workflow in ComfyUI, so it can be used there and here alike.
 export default function Create() {
-  const {
-    settings: s,
-    setSettings,
-    selectTask,
-  } = useStudioSelector((state) => ({
-    settings: state.settings,
-    setSettings: state.setSettings,
-    selectTask: state.selectCreateTask,
-  }));
-  // Profiles build the graph from the chosen model; workflow mode runs a saved ComfyUI one.
-  const [mode, setMode] = useDatabaseState<'profile' | 'workflow'>('cm-create-mode', 'profile', {
-    migrate: (value) => (value === 'workflow' ? 'workflow' : 'profile'),
-  });
-  const workflowMode = mode === 'workflow';
-  const patch = (v: Partial<Generation>) => setSettings((s) => ({ ...s, ...v }));
-  // The batch size control was removed; multiple images come from the 연속 queue instead.
-  useEffect(() => {
-    if (s.batch !== 1 || s.workflow) patch({ batch: 1, workflow: null });
-  }, [s.batch, s.workflow]);
-  const task = createTask(s);
   return (
     <div className="mx-auto flex w-full max-w-[1240px] flex-col gap-4 px-4 py-4 sm:px-5 lg:flex-row lg:gap-5 lg:px-6 lg:py-5">
       <div className="flex min-w-0 flex-1 flex-col gap-3.5">
-        <div
-          role="group"
-          aria-label="생성 작업"
-          className="grid grid-cols-4 gap-1 rounded-xl border border-line bg-paper p-1"
-        >
-          {[...createTasks, { id: 'workflow' as const, label: '워크플로' }].map(({ id, label }) => (
-            <label key={id} className="min-w-0 cursor-pointer">
-              <input
-                type="radio"
-                name="create-task"
-                className="peer sr-only"
-                checked={id === 'workflow' ? workflowMode : !workflowMode && task === id}
-                onClick={() => {
-                  if (id !== 'workflow' && !workflowMode && task === id) selectTask(id);
-                }}
-                onChange={() => {
-                  if (id === 'workflow') return setMode('workflow');
-                  setMode('profile');
-                  if (task !== id) selectTask(id);
-                }}
-              />
-              <span className="grid min-h-10 place-items-center rounded-lg px-1 text-center text-xs font-semibold peer-checked:bg-olive peer-checked:text-white peer-focus-visible:outline-2 peer-focus-visible:outline-offset-1 peer-focus-visible:outline-olive">
-                {label}
-              </span>
-            </label>
-          ))}
-        </div>
-        {workflowMode ? <WorkflowRunner /> : <ProfileCreate />}
+        <WorkflowRunner />
       </div>
       <aside className="min-w-0 lg:sticky lg:top-0 lg:w-[37%] lg:self-start">
-        <PreviewPanel workflow={workflowMode} />
+        <PreviewPanel />
       </aside>
     </div>
   );
 }
-// Model, prompt and settings of the profile-based tasks.
-function ProfileCreate() {
-  const {
-    settings: s,
-    setSettings,
-    referenceAttached,
-  } = useStudioSelector((state) => ({
-    settings: state.settings,
-    setSettings: state.setSettings,
-    referenceAttached: state.referenceAttached,
-  }));
-  const promptTextareaRef = useRef<HTMLTextAreaElement>(null);
-  const negativeTextareaRef = useRef<HTMLTextAreaElement>(null);
-  function editPositive(next: string) {
-    patch({ positive: next });
-  }
-  const [negative, setNegative] = useState(false);
-  const positiveStyle = usePersistedTextareaHeight(promptTextareaRef, POSITIVE_HEIGHT_KEY, 96, 800);
-  const negativeStyle = usePersistedTextareaHeight(
-    negativeTextareaRef,
-    NEGATIVE_HEIGHT_KEY,
-    64,
-    600,
-    negative,
-  );
-  const patch = (v: Partial<Generation>) => setSettings((s) => ({ ...s, ...v }));
-  const video = isVideoFamily(s.architecture);
-  const profile = generationProfile(s.architecture);
-  const referenceStrengthSupported = !profile.automatic
-    ? !video || Boolean(profile.videoControls?.frameStrength)
-    : !video &&
-      profile.automatic.bindings.some((b) => b.key === 'photo') &&
-      profile.automatic.bindings.some((b) => b.key === 'denoise');
-  const ratios = video
-    ? isH3ErosTurbo(s.architecture, s.model)
-      ? profile.videoControls!.sizes.map((preset) => {
-          const { width, height } = fitH3ErosTurboSize(preset.w, preset.h);
-          return { ...preset, w: width, h: height };
-        })
-      : profile.videoControls!.sizes
-    : [
-        { name: '정사각', ratio: '1:1', w: 1024, h: 1024 },
-        { name: '세로', ratio: '3:4', w: 768, h: 1024 },
-        { name: '가로', ratio: '4:3', w: 1024, h: 768 },
-        { name: '와이드', ratio: '16:9', w: 1024, h: 576 },
-      ];
-  const sizeRange = video ? { min: 256, max: 1920 } : { min: 64, max: 4096 };
-  const currentRatio = ratios.find((r) => r.w === s.width && r.h === s.height);
-  const ratioValue = currentRatio ? `${currentRatio.w}x${currentRatio.h}` : 'custom';
-  return (
-    <>
-      <ModelPanel />
-      <StartPanel>
-        <div className={`grid items-end gap-2.5 ${video ? 'grid-cols-2' : 'grid-cols-1'}`}>
-          <Field label="비율">
-            <SelectControl
-              aria-label="비율"
-              value={ratioValue}
-              onChange={(e) => {
-                const found = ratios.find((r) => `${r.w}x${r.h}` === e.target.value);
-                if (found) patch({ width: found.w, height: found.h });
-              }}
-            >
-              {ratios.map((r) => (
-                <option key={`${r.w}x${r.h}`} value={`${r.w}x${r.h}`}>
-                  {r.name} ({r.ratio})
-                </option>
-              ))}
-              {!currentRatio && (
-                <option value="custom" disabled>
-                  직접 설정
-                </option>
-              )}
-            </SelectControl>
-          </Field>
-          {video && profile.videoControls && (
-            <Numeric
-              label="길이 (초)"
-              value={videoOptions(s).seconds}
-              onChange={(seconds) => patch({ seconds })}
-              min={profile.videoControls.min}
-              max={profile.videoControls.max}
-              step={0.5}
-            />
-          )}
-        </div>
-        {!profile.automatic && <CreateLoras />}
-      </StartPanel>
-      <fieldset className="flex min-w-0 flex-col gap-3.5 disabled:opacity-45">
-        <Section
-          title="프롬프트"
-          icon={WandSparkles}
-          collapsible
-          action={<span className="font-mono text-2xs text-muted">{s.positive.length}자</span>}
-        >
-          <label htmlFor="positive" className="sr-only">
-            그리고 싶은 장면
-          </label>
-          <DraftTextarea
-            ref={promptTextareaRef}
-            id="positive"
-            className="field min-h-24 resize-y leading-relaxed"
-            style={positiveStyle}
-            value={s.positive}
-            onValueChange={editPositive}
-            placeholder={
-              video ? '장면과 카메라의 움직임을 묘사해 주세요' : '어떤 장면을 만들고 싶으세요?'
-            }
-          />
-          <RecentPromptHelper
-            value={s.positive}
-            onChange={editPositive}
-            textareaRef={promptTextareaRef}
-          />
-          {profile.negative && (
-            <>
-              <button
-                onClick={() => setNegative(!negative)}
-                aria-expanded={negative}
-                className="mt-3 flex min-h-8 w-full items-center justify-between gap-2 text-xs font-semibold text-muted"
-              >
-                네거티브 프롬프트
-                <ChevronDown size={15} className={negative ? 'rotate-180' : ''} />
-              </button>
-              {negative && (
-                <>
-                  <label htmlFor="negative" className="sr-only">
-                    네거티브 프롬프트
-                  </label>
-                  <DraftTextarea
-                    ref={negativeTextareaRef}
-                    id="negative"
-                    className="field mt-1.5 min-h-16 resize-y text-xs leading-relaxed"
-                    style={negativeStyle}
-                    value={s.negative}
-                    onValueChange={(v) => patch({ negative: v })}
-                    placeholder={video ? '영상에서 제외할 요소' : '이미지에서 제외할 요소'}
-                  />
-                  {video && s.cfg <= 1 && (
-                    <p className="mt-1.5 text-2xs text-muted">
-                      영상은 상세 설정의 CFG가 1보다 클 때 네거티브 프롬프트를 적용해요
-                    </p>
-                  )}
-                </>
-              )}
-            </>
-          )}
-        </Section>
-        <Section title="상세 설정" icon={video ? Film : SlidersHorizontal}>
-          <div>
-            <div
-              data-ui-audit-row
-              className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end gap-1.5"
-            >
-              <Numeric
-                label="너비"
-                value={s.width}
-                onChange={(width) => patch({ width })}
-                {...sizeRange}
-                step={profile.multiple}
-              />
-              <IconButton
-                icon={ArrowLeftRight}
-                label="가로와 세로 바꾸기"
-                className="h-9 w-9"
-                onClick={() => patch({ width: s.height, height: s.width })}
-              />
-              <Numeric
-                label="높이"
-                value={s.height}
-                onChange={(height) => patch({ height })}
-                {...sizeRange}
-                step={profile.multiple}
-              />
-            </div>
-          </div>
-          {(referenceAttached || s.editSource) &&
-            !video &&
-            (referenceStrengthSupported ? (
-              <div className="mt-3">
-                <Numeric
-                  label="참조 이미지 강도"
-                  value={s.referenceStrength ?? 0.65}
-                  onChange={(referenceStrength) => patch({ referenceStrength })}
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  help="값이 높을수록 첨부한 사진의 형태와 구성을 더 유지해요"
-                />
-              </div>
-            ) : (
-              <p className="mt-3 text-2xs text-muted">
-                {profile.automatic && !profile.automatic.bindings.some((b) => b.key === 'photo')
-                  ? '이 프로필은 사진 입력 연결이 필요해요'
-                  : '이 모델의 참조 이미지 강도는 고정돼 있어요'}
-              </p>
-            ))}
-          {video ? <VideoSettings /> : !profile.automatic && <ImageExtras />}
-          <GenerationSettings />
-        </Section>
-      </fieldset>
-    </>
-  );
-}
-const FINISH_REFINES = [
-  { value: 0.2, label: '약하게', hint: '얼굴과 형태를 거의 그대로 두고 질감만 다듬어요' },
-  { value: 0.35, label: '보통', hint: '피부결, 머리카락, 눈동자 같은 디테일을 새로 그려요' },
-];
-// High-quality finish controls for image families.
-function ImageExtras() {
-  const {
-    settings: s,
-    setSettings,
-    info,
-  } = useStudioSelector((state) => ({
-    settings: state.settings,
-    setSettings: state.setSettings,
-    info: state.info,
-  }));
-  const patch = (v: Partial<Generation>) => setSettings((prev) => ({ ...prev, ...v }));
-  const models = options(info, 'UpscaleModelLoader', 'model_name');
-  const model = preferredUpscaleModel(models);
-  const finish = s.finish;
-  return (
-    <div className="mt-3 flex flex-col gap-2.5">
-      <div className="flex flex-col gap-2.5 rounded-lg border border-line p-2.5">
-        <label className="flex min-h-7 items-center justify-between gap-2.5 text-xs font-medium">
-          <span>고화질 마무리</span>
-          <input
-            type="checkbox"
-            className="h-4 w-4 shrink-0 accent-olive"
-            disabled={!model}
-            checked={Boolean(finish && model)}
-            onChange={(e) =>
-              patch({
-                finish: e.target.checked
-                  ? { model, ...finishDefaults, ...(finish && { scale: finish.scale }) }
-                  : null,
-              })
-            }
-          />
-        </label>
-        {finish && model && (
-          <div className="grid grid-cols-2 gap-2">
-            <Field label="배율">
-              <SelectControl
-                aria-label="고화질 마무리 배율"
-                value={finish.scale}
-                onChange={(e) => patch({ finish: { ...finish, scale: Number(e.target.value) } })}
-              >
-                {FINISH_SCALES.map((scale) => (
-                  <option key={scale} value={scale}>
-                    {scale}배
-                  </option>
-                ))}
-              </SelectControl>
-            </Field>
-            <Field label="디테일">
-              <SelectControl
-                aria-label="고화질 마무리 디테일"
-                value={finish.refine}
-                title={FINISH_REFINES.find((r) => r.value === finish.refine)?.hint}
-                onChange={(e) => patch({ finish: { ...finish, refine: Number(e.target.value) } })}
-              >
-                {FINISH_REFINES.map((r) => (
-                  <option key={r.value} value={r.value}>
-                    {r.label}
-                  </option>
-                ))}
-              </SelectControl>
-            </Field>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-// Length, frame rate, audio and first frame of a video family, below its size.
-function VideoSettings() {
-  const {
-    settings: s,
-    setSettings,
-    uploadFirstFrame,
-    referenceAttached,
-  } = useStudioSelector((state) => ({
-    settings: state.settings,
-    setSettings: state.setSettings,
-    uploadFirstFrame: state.uploadFirstFrame,
-    referenceAttached: state.referenceAttached,
-  }));
-  const [uploading, setUploading] = useState(false);
-  const patch = (v: Partial<Generation>) => setSettings((prev) => ({ ...prev, ...v }));
-  const { seconds, fps, audio, frameStrength, identityLock, identityStrength } = videoOptions(s);
-  async function upload(file: File | undefined, target: 'firstFrame' | 'identityImage') {
-    if (!file) return;
-    setUploading(true);
-    try {
-      await uploadFirstFrame(file, target);
-    } finally {
-      setUploading(false);
-    }
-  }
-  const controls = generationProfile(s.architecture).videoControls!;
-  const reference = s.architecture === 'minimax_h3' && /ref2v/i.test(s.model);
-  const frames = controls.frames(seconds, fps);
-  const heavy = s.width * s.height * frames > 1280 * 720 * 145;
-  const distilledSteps = qualityProfileForModel(s.architecture, s.model, s.modelLoader).steps;
-  return (
-    <div className="mt-3.5 flex flex-col gap-3 border-t border-line pt-3.5">
-      <div className="flex flex-col gap-1.5">
-        <div className="max-w-[14rem]">
-          <Field label="FPS">
-            <SelectControl
-              aria-label="FPS"
-              value={fps}
-              onChange={(e) => patch({ fps: Number(e.target.value) })}
-            >
-              {controls.rates.map((rate) => (
-                <option key={rate} value={rate}>
-                  {rate} FPS
-                </option>
-              ))}
-            </SelectControl>
-          </Field>
-        </div>
-        {Number.isFinite(frames / fps) && (
-          <p className="text-2xs text-muted">
-            {frames}프레임, 약 {(frames / fps).toFixed(2)}초
-          </p>
-        )}
-        {heavy && (
-          <p className="text-2xs leading-relaxed text-muted">
-            HD 6초보다 메모리를 많이 사용해요. 서버에서 메모리 오류가 나면 해상도나 길이를 줄여
-            주세요
-          </p>
-        )}
-      </div>
-      {s.architecture === 'ltx2' && s.steps !== distilledSteps && (
-        <div
-          role="status"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#ece4c9] px-3 py-2 text-xs text-[#69521e]"
-        >
-          <span className="min-w-0 flex-1 leading-relaxed">
-            Steps {s.steps}은 증류 모델 전용 스케줄을 쓰지 않아 움직일 때 번질 수 있어요
-          </span>
-          <button
-            type="button"
-            className="btn-secondary shrink-0"
-            onClick={() => patch({ steps: distilledSteps })}
-          >
-            {distilledSteps}스텝으로 되돌리기
-          </button>
-        </div>
-      )}
-      {(!generationProfile(s.architecture).automatic ||
-        generationProfile(s.architecture).automatic!.assets.audioVae.length > 0) && (
-        <label className="flex min-h-7 items-center justify-between gap-2.5 text-xs font-medium">
-          MP4에 오디오 포함
-          <input
-            type="checkbox"
-            className="h-4 w-4 accent-olive"
-            checked={audio}
-            onChange={(e) => patch({ audio: e.target.checked })}
-          />
-        </label>
-      )}
-      {!s.createTask && !referenceAttached && (
-        <Field label={reference ? '참조 이미지 (선택)' : '첫 프레임 (선택)'}>
-          {s.firstFrame ? (
-            <div className="flex min-w-0 flex-col gap-2.5 rounded-lg bg-paper p-2.5">
-              <div className="flex min-w-0 items-center gap-2.5">
-                <img
-                  src={imageUrl(s.firstFrame.base, s.firstFrame.image)}
-                  alt={reference ? '참조 이미지' : '첫 프레임 이미지'}
-                  className="h-14 w-14 shrink-0 rounded-md bg-stone object-cover"
-                />
-                <span
-                  className="min-w-0 flex-1 truncate text-xs"
-                  title={s.firstFrame.image.filename}
-                >
-                  {s.firstFrame.image.filename}
-                </span>
-                <IconButton
-                  icon={X}
-                  label={reference ? '참조 이미지 해제' : '첫 프레임 해제'}
-                  className="shrink-0"
-                  onClick={() => patch({ firstFrame: null })}
-                />
-              </div>
-            </div>
-          ) : (
-            <label
-              className={`flex min-h-12 w-full cursor-pointer items-center gap-3 rounded-lg border border-dashed border-line p-3 text-left ${uploading ? 'opacity-60' : ''}`}
-            >
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-stone">
-                {uploading ? <Spinner /> : <Upload size={16} className="text-muted" />}
-              </span>
-              <span>
-                <span className="block text-xs font-medium">
-                  {reference ? '영상에 사용할 참조 이미지' : '이미지에서 영상 시작하기'}
-                </span>
-                <span className="mt-0.5 block text-2xs text-muted">
-                  JPG, PNG, WebP 최대 20MB | 설정한 비율로 가운데를 잘라요
-                </span>
-              </span>
-              <input
-                type="file"
-                aria-label={reference ? '참조 이미지 선택' : '첫 프레임 이미지 선택'}
-                accept="image/jpeg,image/png,image/webp"
-                className="sr-only"
-                disabled={uploading}
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  e.target.value = '';
-                  void upload(file, 'firstFrame');
-                }}
-              />
-            </label>
-          )}
-        </Field>
-      )}
-      {(s.firstFrame || referenceAttached) && controls.frameStrength && (
-        <Numeric
-          label="첫 프레임 강도"
-          value={frameStrength}
-          onChange={(frameStrength) => patch({ frameStrength })}
-          min={0}
-          max={1}
-          step={0.05}
-          help="1이면 첫 프레임을 그대로 유지하고, 낮출수록 프롬프트에 맞게 다시 그려요."
-        />
-      )}
-      {(s.firstFrame || referenceAttached) && controls.identity && (
-        <div className="flex flex-col gap-2.5 rounded-lg border border-line p-2.5">
-          <label className="flex min-h-7 items-center justify-between gap-2.5 text-xs font-medium">
-            <span>
-              인물 고정
-              <span className="mt-0.5 block text-2xs font-normal leading-relaxed text-muted">
-                기준 이미지를 영상 중간과 끝에도 걸어 얼굴이 바뀌지 않게 해요
-              </span>
-            </span>
-            <input
-              type="checkbox"
-              className="h-4 w-4 shrink-0 accent-olive"
-              checked={identityLock}
-              onChange={(e) => patch({ identityLock: e.target.checked })}
-            />
-          </label>
-          {identityLock && (
-            <>
-              <Numeric
-                label="인물 고정 강도"
-                value={identityStrength}
-                onChange={(identityStrength) => patch({ identityStrength })}
-                min={0.1}
-                max={1}
-                step={0.05}
-                help="0.3은 움직임을 살리지만 뒤로 갈수록 얼굴이 바뀔 수 있고, 0.45는 균형, 0.6 이상은 얼굴을 지키는 대신 움직임이 줄고 중간과 끝에서 기준 이미지의 자세로 돌아가요. 1에 가까우면 거의 멈춘 영상이 돼요."
-              />
-              {s.identityImage ? (
-                <div className="flex min-w-0 items-center gap-2.5 rounded-lg bg-paper p-2">
-                  <img
-                    src={imageUrl(s.identityImage.base, s.identityImage.image)}
-                    alt="인물 기준 이미지"
-                    className="h-12 w-12 shrink-0 rounded-md bg-stone object-cover"
-                  />
-                  <span
-                    className="min-w-0 flex-1 truncate text-xs"
-                    title={s.identityImage.image.filename}
-                  >
-                    {s.identityImage.image.filename}
-                  </span>
-                  <IconButton
-                    icon={X}
-                    label="인물 기준 이미지 해제"
-                    className="shrink-0"
-                    onClick={() => patch({ identityImage: null })}
-                  />
-                </div>
-              ) : (
-                <label
-                  className={`flex min-h-10 w-full cursor-pointer items-center gap-2.5 rounded-lg border border-dashed border-line px-3 py-2 text-left ${uploading ? 'opacity-60' : ''}`}
-                >
-                  {uploading ? <Spinner /> : <Upload size={15} className="shrink-0 text-muted" />}
-                  <span>
-                    <span className="block text-xs font-medium">다른 각도 기준 이미지 (선택)</span>
-                    <span className="mt-0.5 block text-2xs text-muted">
-                      비우면 첫 프레임을 기준으로 써요. 같은 인물의 다른 각도 사진이 자연스러워요
-                    </span>
-                  </span>
-                  <input
-                    type="file"
-                    aria-label="인물 기준 이미지 선택"
-                    accept="image/jpeg,image/png,image/webp"
-                    className="sr-only"
-                    disabled={uploading}
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      e.target.value = '';
-                      void upload(file, 'identityImage');
-                    }}
-                  />
-                </label>
-              )}
-            </>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-function RecentPromptHelper(props: Omit<ComponentProps<typeof PromptHelper>, 'jobs'>) {
-  const recent = useRef<Job[]>([]);
-  const jobs = useStudioSelector((state) => {
-    const next = state.jobs.filter((job) => !job.video).slice(0, 50);
-    // Autocomplete depends only on recent prompt text, never on image progress.
-    if (
-      recent.current.length !== next.length ||
-      next.some(
-        (job, index) => job.settings?.positive !== recent.current[index]?.settings?.positive,
-      )
-    )
-      recent.current = next;
-    return recent.current;
-  });
-  return <PromptHelper {...props} jobs={jobs} />;
-}
 
-// Workflow mode shows workflow jobs of any media; profile tasks show their own media.
 // The preview starts empty on each page load: it shows what was made since then, and work
 // that was still in progress, until it ends. Earlier results stay in the history.
 const pageLoadedAt = Date.now();
@@ -681,38 +30,32 @@ function thisVisit(job: Job) {
   return job.createdAt >= pageLoadedAt || resumed.has(job.id);
 }
 
-function PreviewPanel({ workflow = false }: { workflow?: boolean }) {
-  const { jobs, profileVideo } = useStudioSelector((state) => ({
-    jobs: state.jobs,
-    profileVideo: isVideoFamily(state.settings.architecture),
-  }));
-  const sameKind = jobs
-    .filter(thisVisit)
-    .filter((job) => (workflow ? job.settings.workflow : Boolean(job.video) === profileVideo));
-  const video = workflow ? Boolean(sameKind[0]?.video) : profileVideo;
-  const latest = sameKind[0];
-  const lastComplete = sameKind.find(
+function PreviewPanel() {
+  const jobs = useStudioSelector((state) => state.jobs);
+  const visit = jobs.filter(thisVisit);
+  const latest = visit[0];
+  const lastComplete = visit.find(
     (j) => j.status === 'complete' && (j.video ? Boolean(j.videos?.length) : j.images.length > 0),
   );
   return (
     <div className="flex flex-col gap-2.5 rounded-xl border border-line bg-white p-3.5 sm:p-4">
       <Result
-        key={latest?.id || (video ? 'video-sample' : 'sample')}
+        key={latest?.id || 'sample'}
         job={latest}
         fallback={lastComplete}
-        video={video}
+        video={Boolean(latest?.video)}
       />
     </div>
   );
 }
 // Queue management remains in the create screen top bar.
 export function QueueControls() {
-  const { clientQueue, removeFromQueue, clearQueue } = useStudio();
+  const { serverQueue, removeFromQueue, clearQueue } = useStudio();
   const [showQueue, setShowQueue] = useState(false);
   return (
     <>
       <div className="flex min-w-0 items-center gap-1.5">
-        {clientQueue.length > 0 && (
+        {serverQueue.length > 0 && (
           <button
             className="btn-secondary relative flex shrink-0 items-center gap-1.5 px-2.5"
             onClick={() => setShowQueue(true)}
@@ -721,20 +64,20 @@ export function QueueControls() {
             <ListOrdered size={15} />
             <span className="hidden sm:inline">대기열</span>
             <span className="rounded-full bg-olive px-1.5 py-0.5 text-2xs font-bold text-white">
-              {clientQueue.length}
+              {serverQueue.length}
             </span>
           </button>
         )}
       </div>
 
       <Modal
-        title={`서버 대기열 (${clientQueue.length}개)`}
+        title={`서버 대기열 (${serverQueue.length}개)`}
         open={showQueue}
         onClose={() => setShowQueue(false)}
         onCancel={() => setShowQueue(false)}
         footer={
           <>
-            {clientQueue.length > 0 && (
+            {serverQueue.length > 0 && (
               <button
                 className="btn-secondary text-red-700"
                 data-modal-no-cancel
@@ -753,7 +96,7 @@ export function QueueControls() {
           </>
         }
       >
-        {clientQueue.length === 0 ? (
+        {serverQueue.length === 0 ? (
           <p className="p-4 text-center text-xs text-muted">대기 중인 작업이 없어요</p>
         ) : (
           <div className="flex flex-col gap-2.5">
@@ -762,7 +105,7 @@ export function QueueControls() {
               생성돼요.
             </p>
             <div className="flex max-h-[360px] flex-col gap-1.5 overflow-y-auto pr-1">
-              {clientQueue.map((item) => (
+              {serverQueue.map((item) => (
                 <div
                   key={item.id}
                   className="flex items-center justify-between gap-2.5 rounded-lg border border-line bg-paper p-2.5 text-xs"
@@ -771,8 +114,9 @@ export function QueueControls() {
                     <p className="truncate font-semibold text-ink">
                       {item.settings.positive || '(프롬프트 없음)'}
                     </p>
-                    <p className="mt-0.5 text-2xs text-muted">
-                      {item.settings.model} | Seed {item.settings.seed}
+                    <p className="mt-0.5 truncate text-2xs text-muted">
+                      {item.settings.workflowName?.replace(/\.json$/i, '') || item.settings.model} |
+                      Seed {item.settings.seed}
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-0.5">
@@ -790,217 +134,5 @@ export function QueueControls() {
         )}
       </Modal>
     </>
-  );
-}
-function GenerationSettings() {
-  const {
-    settings: s,
-    setSettings,
-    info,
-    referenceAttached,
-  } = useStudioSelector((state) => ({
-    settings: state.settings,
-    setSettings: state.setSettings,
-    info: state.info,
-    referenceAttached: state.referenceAttached,
-  }));
-  const patch = (v: Partial<Generation>) => setSettings((prev) => ({ ...prev, ...v }));
-  const prof = qualityProfileForModel(s.architecture, s.model, s.modelLoader);
-  const archLabel = families.find((f) => f.id === s.architecture)?.label || s.architecture;
-  const video = isVideoFamily(s.architecture);
-  const profile = generationProfile(s.architecture);
-  const settingOptions = (key: string, node: string, input: string) => {
-    const binding = profile.automatic?.bindings.find((b) => b.key === key);
-    return binding
-      ? options(info, profile.automatic!.graph[binding.node].class_type, binding.input)
-      : options(info, node, input);
-  };
-  return (
-    <div className="mt-3 flex flex-col gap-3.5 border-t border-line pt-3.5">
-      <div className={`grid gap-2.5 ${profile.hasCfg ? 'grid-cols-2' : 'grid-cols-1'}`}>
-        <Numeric
-          label="Steps"
-          value={s.steps}
-          onChange={(steps) => patch({ steps })}
-          min={1}
-          max={150}
-          help={
-            <>
-              이미지의 노이즈를 걷어내는 반복 횟수예요. 높일수록 디테일이 늘지만 생성 시간도
-              비례해서 길어져요.
-              {s.architecture === 'krea2' &&
-                ' 증류 모델이라 스텝을 높이면 오히려 얼룩이 생길 수 있어요.'}
-              {s.architecture === 'ltx2' &&
-                ' 8스텝은 증류 모델 전용 스케줄을, 다른 값은 LTX 스케줄러를 사용해요.'}
-              <br />
-              <b>{archLabel} 권장</b> {prof.steps}
-            </>
-          }
-          recommend={{
-            modified: s.steps !== prof.steps,
-            value: String(prof.steps),
-            onReset: () => patch({ steps: prof.steps }),
-          }}
-        />
-        {profile.hasCfg && (
-          <Numeric
-            label="CFG"
-            value={s.cfg}
-            onChange={(cfg) => patch({ cfg })}
-            min={video ? 1 : 0}
-            max={video ? 10 : 30}
-            step={0.1}
-            help={
-              <>
-                프롬프트를 얼마나 강하게 따를지 정해요. 너무 높으면 색이 타거나 대비가 과해져요.
-                {s.architecture === 'flux' &&
-                  ' Flux1.d는 1.0으로 두고 디테일은 Flux Guidance로 조절해요.'}
-                {video && ' 1보다 크면 네거티브 프롬프트를 적용해요.'}
-                <br />
-                <b>{archLabel} 권장</b> {prof.cfg}
-              </>
-            }
-            recommend={{
-              modified: s.cfg !== prof.cfg,
-              value: String(prof.cfg),
-              onReset: () => patch({ cfg: prof.cfg }),
-            }}
-          />
-        )}
-      </div>
-      {s.architecture === 'flux' && (
-        <Numeric
-          label="Flux Guidance"
-          value={s.guidance}
-          onChange={(guidance) => patch({ guidance })}
-          min={0}
-          max={100}
-          step={0.1}
-          help={
-            <>
-              Flux 전용 가이던스로, CFG 대신 프롬프트 반영 강도를 조절해요. 높이면 대비와 채도가
-              강해지고 낮추면 부드럽고 자연스러워져요.
-              <br />
-              <b>{archLabel} 권장</b> {prof.guidance}
-            </>
-          }
-          recommend={
-            prof.guidance === undefined
-              ? undefined
-              : {
-                  modified: s.guidance !== prof.guidance,
-                  value: String(prof.guidance),
-                  onReset: () => patch({ guidance: prof.guidance }),
-                }
-          }
-        />
-      )}
-      <div className={`grid gap-2.5 ${profile.scheduler ? 'grid-cols-2' : 'grid-cols-1'}`}>
-        {(!profile.automatic || profile.automatic.bindings.some((b) => b.key === 'sampler')) && (
-          <Field
-            label="Sampler"
-            help={
-              <>
-                노이즈를 걷어내는 계산 방식이에요. 같은 Seed라도 Sampler에 따라 질감과 선명도가
-                달라져요. SDE 계열은 Flow Matching 모델에서 피부에 비늘 모양 노이즈를 만들 수
-                있어요.
-                <br />
-                <b>{archLabel} 권장</b> {prof.sampler}
-              </>
-            }
-            recommend={{
-              modified: s.sampler !== prof.sampler,
-              value: prof.sampler,
-              onReset: () => patch({ sampler: prof.sampler }),
-            }}
-          >
-            <SelectControl
-              aria-label="Sampler"
-              value={s.sampler}
-              className={s.sampler !== prof.sampler ? modifiedField : ''}
-              onChange={(e) => patch({ sampler: e.target.value })}
-            >
-              {settingOptions('sampler', video ? 'KSamplerSelect' : 'KSampler', 'sampler_name').map(
-                (v) => (
-                  <option key={v}>{v}</option>
-                ),
-              )}
-            </SelectControl>
-          </Field>
-        )}
-        {profile.scheduler && (
-          <Field
-            label="Scheduler"
-            help={
-              <>
-                스텝마다 노이즈를 얼마나 줄일지 정하는 곡선이에요. 초반 구도와 후반 디테일에 쓰는
-                비중이 달라져요.
-                <br />
-                <b>{archLabel} 권장</b> {prof.scheduler}
-              </>
-            }
-            recommend={{
-              modified: s.scheduler !== prof.scheduler,
-              value: prof.scheduler,
-              onReset: () => patch({ scheduler: prof.scheduler }),
-            }}
-          >
-            <SelectControl
-              aria-label="Scheduler"
-              value={s.scheduler}
-              className={s.scheduler !== prof.scheduler ? modifiedField : ''}
-              onChange={(e) => patch({ scheduler: e.target.value })}
-            >
-              {settingOptions('scheduler', 'KSampler', 'scheduler').map((v) => (
-                <option key={v}>{v}</option>
-              ))}
-            </SelectControl>
-          </Field>
-        )}
-      </div>
-      {!video &&
-        !referenceAttached &&
-        !s.editSource &&
-        (!profile.automatic || profile.automatic.bindings.some((b) => b.key === 'denoise')) && (
-          <Numeric
-            label="Denoise"
-            value={s.denoise}
-            onChange={(denoise) => patch({ denoise })}
-            min={0}
-            max={1}
-            step={0.05}
-            help={
-              <>
-                시작 노이즈를 얼마나 지울지 정해요. 빈 화면에서 새로 그리는 이 화면에서는 1.0을
-                유지하고, 낮추면 덜 그려진 흐릿한 이미지가 나와요.
-              </>
-            }
-          />
-        )}
-      <div className="border-t border-line pt-3.5">
-        <label className="mb-3 flex min-h-7 items-center justify-between gap-2.5 text-xs font-medium">
-          매번 새로운 Seed
-          <input
-            type="checkbox"
-            className="h-4 w-4 accent-olive"
-            checked={s.random}
-            onChange={(e) => patch({ random: e.target.checked })}
-          />
-        </label>
-        <Numeric
-          label="Seed"
-          value={s.seed}
-          onChange={(seed) => patch({ seed })}
-          min={0}
-          max={Number.MAX_SAFE_INTEGER}
-          help={
-            <>
-              시작 노이즈를 만드는 번호예요. 같은 Seed와 같은 설정이면 같은 이미지가 나와서, 마음에
-              든 결과를 다시 만들거나 일부 설정만 바꿔 비교할 때 써요.
-            </>
-          }
-        />
-      </div>
-    </div>
   );
 }

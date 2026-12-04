@@ -10,10 +10,9 @@ import {
   Upload,
   WandSparkles,
 } from 'lucide-react';
-import { useDatabaseState } from '../db-state';
 import { useStudioSelector } from '../studio';
 import { imageUrl, uploadImage } from '../api';
-import { newId, randomSeed, type ImageRef } from '../domain';
+import { newId, randomSeed } from '../domain';
 import { assistEncoder, NO_TEXT_ENCODER, writePrompt } from '../assist';
 import {
   addLoras,
@@ -26,22 +25,27 @@ import {
   loraAnchor,
   loraNodeOf,
   arrangeFields,
+  emptyInputs,
   fieldChoices,
   fieldPrefs,
+  imageField,
+  imageRef,
   notInstalled,
   promptContext,
   reorderFields,
   runOverrides,
+  runSeeds,
   specChoices,
   suggestFields,
   switchGroups,
+  workflowSettings,
   type CompiledWorkflow,
   type ExtraLora,
-  type FieldPrefs,
   type FieldRole,
   type SwitchGroup,
   type WidgetSource,
   type WorkflowEntry,
+  type WorkflowInputs,
 } from '../workflow-runner';
 import {
   Field,
@@ -57,20 +61,6 @@ import {
 import { DraftInput, DraftTextarea } from './DraftField';
 import { HeaderActions } from './HeaderActions';
 
-// What the user chose for one saved workflow: changes to the suggested fields and their
-// order (see FieldPrefs), entered values and the per-seed "new seed every run" switch. A prompt field is written
-// from a Korean request (`intents`) unless switched to `direct`; `converted` is the request
-// the current prompt text was written from. `loras` are chained after the workflow's LoRA.
-type WorkflowInputs = FieldPrefs & {
-  loras?: ExtraLora[];
-  values: Record<string, unknown>;
-  random: Record<string, boolean>;
-  intents?: Record<string, string>;
-  converted?: Record<string, string>;
-  direct?: Record<string, boolean>;
-};
-const emptyInputs: WorkflowInputs = { values: {}, random: {} };
-
 export function WorkflowRunner() {
   const {
     base,
@@ -78,26 +68,31 @@ export function WorkflowRunner() {
     info,
     generate,
     busy,
-    settings,
     notify,
     textEncoder,
     familyAssignments,
+    path,
+    setPath,
+    saved,
+    setSaved,
+    pendingImage,
+    setPendingImage,
   } = useStudioSelector((s) => ({
     base: s.connection.base,
     connected: s.connectionState === 'connected',
     info: s.info,
     generate: s.generate,
     busy: s.busy,
-    settings: s.settings,
     notify: s.notify,
     textEncoder: s.textEncoder,
     familyAssignments: s.familyAssignments,
+    path: s.workflowPath,
+    setPath: s.setWorkflowPath,
+    saved: s.workflowInputs,
+    setSaved: s.setWorkflowInputs,
+    pendingImage: s.workflowImage,
+    setPendingImage: s.setWorkflowImage,
   }));
-  const [path, setPath] = useDatabaseState<string>('cm-workflow-path', '');
-  const [saved, setSaved] = useDatabaseState<Record<string, WorkflowInputs>>(
-    'cm-workflow-inputs',
-    {},
-  );
   const [list, setList] = useState<WorkflowEntry[] | null>(null);
   const [listError, setListError] = useState('');
   const [document, setDocument] = useState<{ path: string; data: unknown } | null>(null);
@@ -123,8 +118,17 @@ export function WorkflowRunner() {
     return () => controller.abort();
   }, [base, connected, revision]);
 
+  // A workflow is read only once the list shows it, so a deleted or renamed one is not
+  // requested; the choice of one the server no longer has is cleared.
+  const listed = Boolean(path && list?.some((e) => e.path === path));
   useEffect(() => {
-    if (!connected || !path) return setDocument(null);
+    if (!list || !path || listed) return;
+    setPath('');
+    notify(`서버에 없는 워크플로라 선택을 해제했어요: ${path.replace(/\.json$/i, '')}`);
+  }, [list, path, listed]);
+
+  useEffect(() => {
+    if (!connected || !listed) return setDocument(null);
     const controller = new AbortController();
     setDocumentError('');
     loadWorkflow(base, path, controller.signal)
@@ -135,7 +139,7 @@ export function WorkflowRunner() {
         setDocumentError((error as Error).message);
       });
     return () => controller.abort();
-  }, [base, connected, path, revision]);
+  }, [base, connected, path, listed, revision]);
 
   const loaded = document?.path === path ? document : null;
   const inputs = saved[path] || emptyInputs;
@@ -207,8 +211,10 @@ export function WorkflowRunner() {
     );
   }
   const inCard = new Set([...loraCards.values()].flat());
+  // A LoRA node the author named (such as a style LoRA) keeps its name.
   const cardLabel = (id: string) =>
-    loraCards.size > 1 ? `LoRA ${[...loraCards.keys()].indexOf(id) + 1}` : 'LoRA';
+    sources.get(id)!.customTitle ||
+    (loraCards.size > 1 ? `LoRA ${[...loraCards.keys()].indexOf(id) + 1}` : 'LoRA');
   // The added LoRAs show below the workflow's own LoRA fields, else in the group of the
   // switch that turns that LoRA on, else last.
   const loraField = anchor
@@ -241,6 +247,27 @@ export function WorkflowRunner() {
   }
   const setValue = (id: string, value: unknown) =>
     update((current) => ({ ...current, values: { ...current.values, [id]: value } }));
+  // A saved result sent from the result view becomes this workflow's input image. It waits
+  // while the chosen workflow has no image input, so another workflow can be picked.
+  const waitingImage = useRef<unknown>(null);
+  useEffect(() => {
+    if (!pendingImage || !compiled) return;
+    if (pendingImage.base !== base) {
+      setPendingImage(null);
+      return notify('이미지가 저장된 ComfyUI 서버에 연결한 뒤 다시 넣어 주세요');
+    }
+    const id = imageField(compiled, fields);
+    if (!id) {
+      if (waitingImage.current !== pendingImage)
+        notify('입력 이미지가 있는 워크플로를 고르면 결과 이미지를 넣어요');
+      waitingImage.current = pendingImage;
+      return;
+    }
+    setPendingImage(null);
+    if (!fields.includes(id)) toggleField(id, true);
+    setValue(id, pendingImage.value);
+    notify('결과 이미지를 워크플로 입력 이미지로 넣었어요');
+  }, [pendingImage, compiled]);
   // A field turned off loses its entries, so it runs with the workflow's value again.
   function forget(current: WorkflowInputs, gone: (id: string) => boolean): WorkflowInputs {
     const keep = <T,>(map: Record<string, T> = {}) =>
@@ -306,8 +333,8 @@ export function WorkflowRunner() {
           {
             mode: context.mode,
             idea: intentOf(id),
-            family: 'comfyui-workflow',
             video: context.video,
+            reference: context.reference,
             ...(context.model && { model: context.model, loras: context.loras }),
           },
           context.photo ? imageRef(context.photo) : undefined,
@@ -381,33 +408,26 @@ export function WorkflowRunner() {
         .filter(korean)
         .map(intentOf)
         .find((text) => text.trim());
+      const intents = Object.fromEntries(
+        prompts.filter(korean).flatMap((id) => (intentOf(id).trim() ? [[id, intentOf(id)]] : [])),
+      );
       for (let i = 0; i < count; i++) {
-        const { graph } = compileWorkflow(
-          loaded.data,
-          info,
-          runOverrides(compiled.sources, fields, values, inputs.random, randomSeed),
-        );
+        const overrides = runOverrides(compiled.sources, fields, values, inputs.random, randomSeed);
+        const { graph, sources } = compileWorkflow(loaded.data, info, overrides);
+        const seeds = runSeeds(sources, overrides);
         const ok = await generate(
-          {
-            ...settings,
-            workflow: addLoras(graph, extraLoras),
-            workflowName: path,
-            positive: prompt || '',
-            negative: '',
-            random: false,
-            batch: 1,
-            loras: [],
-            upscale: null,
-            finish: null,
-            firstFrame: null,
-            identityImage: null,
-            editSource: undefined,
-            editSourceBase: undefined,
-            editReferences: undefined,
-            originalIntent: intent,
-          },
-          undefined,
-          false,
+          workflowSettings(
+            addLoras(graph, extraLoras),
+            path,
+            {
+              values: Object.fromEntries(Object.entries(values).filter(([id]) => !(id in seeds))),
+              seeds,
+              ...(extraLoras.length > 0 && { loras: extraLoras }),
+              ...(Object.keys(intents).length > 0 && { intents }),
+            },
+            prompt || '',
+            intent,
+          ),
         );
         if (!ok) break;
       }
@@ -513,7 +533,7 @@ export function WorkflowRunner() {
   const ready = connected && Boolean(compiled) && !busy && !running && !uploading && !writing;
   return (
     <>
-      {/* The workflow list and refresh share one row; the 워크플로 tab above names it. */}
+      {/* The workflow list and refresh share one row. */}
       <section className="panel">
         <div className="flex min-w-0 items-center gap-2" data-ui-audit-row>
           <div className="min-w-0 flex-1">
@@ -524,9 +544,6 @@ export function WorkflowRunner() {
               onChange={(e) => setPath(e.target.value)}
             >
               <option value="">{list ? '워크플로를 선택해 주세요' : '목록을 불러오는 중'}</option>
-              {path && list && !list.some((e) => e.path === path) && (
-                <option value={path}>{path} (찾을 수 없음)</option>
-              )}
               {folders.map(([folder, entries]) =>
                 folder ? (
                   <optgroup key={folder} label={folder}>
@@ -596,6 +613,12 @@ export function WorkflowRunner() {
             )}
             {fields.filter((id) => !owner.has(id)).map(renderItem)}
             {!loraPlaced && loraBlock}
+            {!anchor && Boolean(inputs.loras?.length) && (
+              <p role="status" className="px-1 text-2xs leading-relaxed text-muted">
+                추가한 LoRA {inputs.loras!.length}개는 워크플로의 LoRA 노드가 실행될 때만 이어서
+                써요
+              </p>
+            )}
           </div>
           {/* Count and 만들기 sit in the top bar; what the run is doing shows here. */}
           {(writing || compiled.media === 'video') && (
@@ -800,13 +823,6 @@ function uniqueLabels(labels: string[]) {
     if (same < 2) return label;
     return `${label} ${labels.slice(0, index + 1).filter((l) => l === label).length}`;
   });
-}
-
-function imageRef(value: string): ImageRef {
-  const at = value.lastIndexOf('/');
-  return at < 0
-    ? { filename: value, subfolder: '', type: 'input' }
-    : { filename: value.slice(at + 1), subfolder: value.slice(0, at), type: 'input' };
 }
 
 function WorkflowField({

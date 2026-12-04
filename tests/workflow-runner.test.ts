@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ObjectInfo } from '../src/domain';
 import type { CompiledWorkflow, WidgetSource } from '../src/workflow-runner';
+import { gallerySettings } from '../src/gallery';
 import {
   addLoras,
   arrangeFields,
@@ -8,12 +9,20 @@ import {
   fieldChoices,
   fieldLabel,
   fieldRole,
+  friendlyName,
+  graphRecord,
+  imageField,
+  imageRef,
+  imageValue,
   notInstalled,
   promptContext,
   reorderFields,
+  rerunValues,
   runOverrides,
+  runSeeds,
   suggestFields,
   switchGroups,
+  workflowSettings,
 } from '../src/workflow-runner';
 
 const info = {
@@ -204,14 +213,15 @@ describe('compileWorkflow', () => {
   it('suggests prompts, size and seed and fills in entered values', () => {
     const compiled = compileWorkflow(textToImage(), info);
     const fields = suggestFields(compiled);
-    expect(fields).toEqual(['2#text', '3#text', '4#width', '4#height', '5#seed']);
+    // The primitive the author named (Steps) is offered too.
+    expect(fields).toEqual(['2#text', '3#text', '4#width', '4#height', '5#seed', '10#value']);
     const roles = fields.map((id) =>
       fieldRole(
         compiled.sources.find((s) => s.id === id)!,
         compiled.graph,
       ),
     );
-    expect(roles).toEqual(['prompt', 'negative', 'size', 'size', 'seed']);
+    expect(roles).toEqual(['prompt', 'negative', 'size', 'size', 'seed', 'other']);
     const seed = compiled.sources.find((s) => s.id === '5#seed')!;
     expect(seed.control).toBe('randomize');
     expect(
@@ -429,12 +439,21 @@ describe('compileWorkflow', () => {
       loras: [],
       video: false,
       mode: 'write',
+      reference: false,
       photo: undefined,
     });
+    // Sampling from the encoded photo edits it; from an empty latent it is a reference.
+    const fromPhoto = {
+      ...text.graph['5'],
+      inputs: { ...text.graph['5'].inputs, latent_image: ['20', 0] },
+    };
+    const encoded = { class_type: 'VAEEncode', inputs: { pixels: ['9', 0], vae: ['1', 2] } };
     const edit = {
       ...text,
       graph: {
         ...text.graph,
+        '5': fromPhoto,
+        '20': encoded,
         '8': { class_type: 'TextEncodeQwenImageEditPlus', inputs: {} },
       },
       sources: [
@@ -456,8 +475,30 @@ describe('compileWorkflow', () => {
     expect(promptContext({ ...edit, media: 'video' }, {})).toMatchObject({
       mode: 'motion',
       video: true,
+      reference: false,
       photo: 'a.png',
     });
+    const reference = { ...edit, graph: { ...edit.graph, '5': text.graph['5'] } };
+    expect(promptContext(reference, {}).mode).toBe('reference');
+    // Qwen Image 2.1 sees the photo through its image inputs and can start from its latent.
+    const qwen = {
+      ...edit,
+      graph: {
+        ...text.graph,
+        '5': { ...fromPhoto, inputs: { ...fromPhoto.inputs, latent_image: ['8', 2] } },
+        '8': { class_type: 'TextEncodeQwenImage21', inputs: { 'images.image_1': ['9', 0] } },
+      },
+    };
+    expect(promptContext(qwen, {}).mode).toBe('edit');
+    // Image to image redraws the photo from a plain text encoder.
+    const remake = { ...edit, graph: { ...text.graph, '5': fromPhoto, '20': encoded } };
+    expect(promptContext(remake, {}).mode).toBe('remake');
+    const r2v = {
+      ...edit,
+      media: 'video' as const,
+      graph: { ...text.graph, '8': { class_type: 'MiniMaxH3ReferenceToVideo', inputs: {} } },
+    };
+    expect(promptContext(r2v, {})).toMatchObject({ mode: 'motion', reference: true });
   });
 
   it('keeps the chosen order when a switch adds fields later', () => {
@@ -647,5 +688,219 @@ describe('compileWorkflow', () => {
     expect(fieldChoices(model('Elsewhere/x.safetensors'), '')).toEqual(models);
     // Other lists are left alone.
     expect(fieldChoices(model('Krea2/a.safetensors', 'vae_name'), '')).toEqual(models);
+  });
+});
+
+describe('workflow jobs', () => {
+  it('records every seed of a run so the result can pin or vary it', () => {
+    const { sources } = compileWorkflow(textToImage(), info);
+    const overrides = runOverrides(sources, ['5#seed'], { '2#text': 'a dog' }, {}, () => 99);
+    expect(runSeeds(sources, overrides)).toEqual({ '5#seed': 99 });
+    expect(runSeeds(sources, {})).toEqual({ '5#seed': 42 });
+  });
+
+  it('runs a job again with new seeds or about 3/4 of its size', () => {
+    const { sources } = compileWorkflow(textToImage(), info);
+    const run = { values: { '2#text': 'a dog', '4#width': 1000 }, seeds: { '5#seed': 7 } };
+    expect(rerunValues(sources, run, 'variation', () => 123)).toEqual({
+      '2#text': 'a dog',
+      '4#width': 1000,
+      '5#seed': 123,
+    });
+    // Sizes shrink on a 16 pixel grid and the seed stays, so only the memory use changes.
+    expect(rerunValues(sources, run, 'smaller', () => 123)).toEqual({
+      '2#text': 'a dog',
+      '4#width': 736,
+      '4#height': 384,
+      '5#seed': 7,
+    });
+    const small = { values: { '4#width': 256, '4#height': 256 } };
+    expect(rerunValues(sources, small, 'smaller', () => 1)).toBeNull();
+  });
+
+  it('describes a run for the history from its graph', () => {
+    const { graph } = compileWorkflow(textToImage(), info, { '5#seed': 5 });
+    const run = { values: { '2#text': 'a dog' }, seeds: { '5#seed': 5 } };
+    const settings = workflowSettings(graph, 'folder/t2i.json', run, 'a dog', '개');
+    expect(settings).toMatchObject({
+      model: 'model.safetensors',
+      positive: 'a dog',
+      originalIntent: '개',
+      seed: 5,
+      steps: 12,
+      cfg: 7,
+      loras: [],
+      workflow: graph,
+      workflowName: 'folder/t2i.json',
+      workflowRun: run,
+    });
+    expect(workflowSettings(graph, 'x.json', run).originalIntent).toBeUndefined();
+  });
+
+  it('puts a saved result into the first image input', () => {
+    const ref = { filename: 'ComfyMUI_00001_.png', subfolder: 'video', type: 'output' };
+    expect(imageValue(ref)).toBe('video/ComfyMUI_00001_.png [output]');
+    expect(imageValue({ filename: 'a.png', subfolder: 'workflow', type: 'input' })).toBe(
+      'workflow/a.png',
+    );
+    expect(imageRef('video/ComfyMUI_00001_.png [output]')).toEqual(ref);
+    expect(imageRef('a.png')).toEqual({ filename: 'a.png', subfolder: '', type: 'input' });
+    const compiled = compileWorkflow(textToImage(), info);
+    expect(imageField(compiled, [])).toBeUndefined();
+    const withImage = {
+      ...compiled,
+      sources: [
+        ...compiled.sources,
+        ...['8', '9'].map((node) => ({
+          id: `${node}#image`,
+          widget: 'image',
+          nodeType: 'LoadImage',
+          title: 'Load Image',
+          value: 'a.png',
+          targets: [node],
+        })),
+      ],
+    };
+    expect(imageField(withImage, [])).toBe('8#image');
+    expect(imageField(withImage, ['9#image'])).toBe('9#image');
+  });
+});
+
+describe('workflow records in the history', () => {
+  const krea = {
+    '30:10': {
+      class_type: 'UNETLoader',
+      inputs: { unet_name: 'Krea2/kroma-turbo.safetensors', weight_dtype: 'default' },
+    },
+    '30:11': {
+      class_type: 'CLIPLoader',
+      inputs: { clip_name: 'qwen3vl_4b.safetensors', type: 'krea2' },
+    },
+    '30:15': {
+      class_type: 'LoraLoaderModelOnly',
+      inputs: { model: ['30:10', 0], lora_name: 'Krea2/omz.safetensors', strength_model: 0.8 },
+    },
+    '40': { class_type: 'UpscaleModelLoader', inputs: { model_name: '4x-UltraSharp.pth' } },
+    '5': {
+      class_type: 'KSampler',
+      inputs: { seed: 9, steps: 8, cfg: 1, sampler_name: 'euler', scheduler: 'simple' },
+    },
+  };
+  it('reads the model that ran from its loader and the family from the text encoder', () => {
+    expect(graphRecord(krea)).toMatchObject({
+      architecture: 'krea2',
+      model: 'Krea2/kroma-turbo.safetensors',
+      loras: [{ name: 'Krea2/omz.safetensors', model: 0.8, clip: 0 }],
+      seed: 9,
+      steps: 8,
+    });
+    const { '30:11': _encoder, ...noEncoder } = krea;
+    expect(
+      graphRecord({
+        ...noEncoder,
+        '30:10': { class_type: 'UNETLoader', inputs: { unet_name: 'other.safetensors' } },
+      }).model,
+    ).toBe('other.safetensors');
+    expect(graphRecord(noEncoder).architecture).toBe('krea2');
+  });
+  it('corrects saved files of earlier workflow runs from their graph', () => {
+    const file = {
+      filename: 'a.png',
+      subfolder: '',
+      type: 'output' as const,
+      mtime: 1,
+      size: 1,
+      settings: {
+        architecture: 'flux' as const,
+        model: 'Flux1.D/Kreamania I.safetensors',
+        workflowName: 'Krea2.json',
+        positive: 'a harbor',
+      },
+      summary: {
+        model: 'Krea2/kroma-turbo.safetensors',
+        clipType: 'krea2',
+        loras: [{ name: 'Krea2/omz.safetensors', model: 1, clip: 1 }],
+        seed: 9,
+      },
+    };
+    expect(gallerySettings(file, '')).toMatchObject({
+      architecture: 'krea2',
+      model: 'Krea2/kroma-turbo.safetensors',
+      loras: [{ name: 'Krea2/omz.safetensors', model: 1, clip: 1 }],
+      seed: 9,
+      positive: 'a harbor',
+    });
+    // Records of the model presets keep what they saved.
+    const { workflowName: _name, ...preset } = file.settings;
+    expect(gallerySettings({ ...file, settings: preset }, '').model).toBe(
+      'Flux1.D/Kreamania I.safetensors',
+    );
+  });
+});
+
+describe('input names', () => {
+  const source = (widget: string, extra: Partial<WidgetSource> = {}): WidgetSource => ({
+    id: `1#${widget}`,
+    widget,
+    nodeType: 'Node',
+    title: 'Node Title',
+    value: 1,
+    targets: ['1'],
+    ...extra,
+  });
+  it('shows ComfyUI input names as readable names', () => {
+    expect(friendlyName('unet_name')).toBe('모델');
+    expect(friendlyName('enable_lora')).toBe('LoRA 사용');
+    expect(friendlyName('use_face_detail')).toBe('얼굴 디테일 사용');
+    expect(friendlyName('lora_strength')).toBe('LoRA 강도');
+    expect(friendlyName('clip_name2')).toBe('텍스트 인코더 2');
+    expect(friendlyName('krea2_model')).toBe('krea2 모델');
+    expect(friendlyName('lora_name_2')).toBe('LoRA 2');
+    expect(friendlyName('sampling_mode.temperature')).toBe('temperature');
+    expect(friendlyName('add_noise')).toBe('add noise');
+  });
+  it('names a field by its input, keeping names the author wrote', () => {
+    expect(fieldLabel(source('unet_name'), 'other')).toBe('모델');
+    expect(fieldLabel(source('steps', { customTitle: 'Refiner' }), 'other')).toBe(
+      'Refiner · 스텝 수',
+    );
+    // Unknown inputs keep their node for context.
+    expect(fieldLabel(source('add_noise'), 'other')).toBe('Node Title · add noise');
+    // Subgraph inputs and primitives are named for what they set.
+    expect(fieldLabel(source('enable_lora', { promoted: true }), 'other')).toBe('LoRA 사용');
+    expect(fieldLabel(source('enable_lora', { promoted: true, label: 'use_lora' }), 'other')).toBe(
+      'LoRA 사용',
+    );
+    expect(fieldLabel(source('x', { label: '얼굴 보정' }), 'other')).toBe('얼굴 보정');
+    expect(fieldLabel(source('value', { customTitle: 'Enable LoRA' }), 'other')).toBe(
+      'Enable LoRA',
+    );
+    // One encoder node holds both prompts; its name belongs to the prompt.
+    expect(fieldLabel(source('prompt', { customTitle: '프롬프트' }), 'prompt')).toBe('프롬프트');
+    expect(fieldLabel(source('negative_prompt', { customTitle: '프롬프트' }), 'negative')).toBe(
+      '네거티브 프롬프트',
+    );
+    expect(
+      fieldRole(
+        source('negative_prompt', {
+          targets: ['1'],
+          value: '',
+          spec: ['STRING', { multiline: true }],
+        }),
+        {
+          '1': { class_type: 'Encode', inputs: {} },
+          '2': { class_type: 'Guider', inputs: { positive: ['1', 0], negative: ['1', 1] } },
+        },
+      ),
+    ).toBe('negative');
+    expect(
+      fieldRole(
+        source('prompt', { targets: ['1'], value: '', spec: ['STRING', { multiline: true }] }),
+        {
+          '1': { class_type: 'Encode', inputs: {} },
+          '2': { class_type: 'Guider', inputs: { positive: ['1', 0], negative: ['1', 1] } },
+        },
+      ),
+    ).toBe('prompt');
   });
 });
