@@ -35,6 +35,41 @@ services:
       retries: 10
       start_period: 30s
 
+  # Shared state server: the only owner of the SQLite state DB and the output history.
+  # The Docker app (8189) and the dev server (STATE_URL=http://127.0.0.1:8191) both use it,
+  # so they show the same state and records and receive each other's changes live.
+  comfymui-state:
+    build:
+      context: .
+      dockerfile: docker/comfymui/Dockerfile
+    image: comfymui-app:latest
+    container_name: comfymui-state
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8191:8191"
+    environment:
+      - NODE_ENV=production
+      - PORT=8191
+      - HOST=0.0.0.0
+      - COMFY_URL=http://comfyui:8188
+      - COMFY_OUTPUT_DIR=/comfy-data/output
+      - STATE_DB=/data/comfymui.db
+      - THUMB_CACHE_DIR=/data/thumbnails
+    volumes:
+      # Named volume for ComfyMUI persistence (SQLite state DB & thumbnail cache)
+      - comfymui-data:/data
+      # Shared named volume to access ComfyUI's output directory with write permission for deletion
+      - comfy-data:/comfy-data:rw
+    depends_on:
+      comfyui:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://127.0.0.1:8191/api/state || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
   comfymui:
     build:
       context: .
@@ -49,16 +84,11 @@ services:
       - PORT=8189
       - HOST=0.0.0.0
       - COMFY_URL=http://comfyui:8188
-      - COMFY_OUTPUT_DIR=/comfy-data/output
-      - STATE_DB=/data/comfymui.db
-      - THUMB_CACHE_DIR=/data/thumbnails
-    volumes:
-      # Named volume for ComfyMUI persistence (SQLite state DB & thumbnail cache)
-      - comfymui-data:/data
-      # Shared named volume to access ComfyUI's output directory with write permission for deletion
-      - comfy-data:/comfy-data:rw
+      - STATE_URL=http://comfymui-state:8191
     depends_on:
       comfyui:
+        condition: service_healthy
+      comfymui-state:
         condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://127.0.0.1:8189/api/state || exit 1"]

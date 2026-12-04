@@ -48,8 +48,11 @@ npm start
 | `COMFY_URL` | `http://127.0.0.1:8188` | 고정 ComfyUI 백엔드 주소 |
 | `PORT` | `8189` | 빌드 실행 서버 포트 |
 | `HOST` | `0.0.0.0` | 수신 인터페이스 |
+| `STATE_URL` | 없음 | 공유 상태 서버 주소. 지정하면 자체 DB를 열지 않고 상태, 첨부, 생성 프로필, 기록(출력 폴더)과 썸네일 요청을 이 서버로 보냅니다. `npm run dev`와 `npm start` 모두 적용됩니다 |
 
 PowerShell 예: `$env:COMFY_URL='http://127.0.0.1:8188'; npm start`
+
+개발 서버를 Docker 앱과 같은 상태와 기록으로 실행하려면 `comfymui-state` 컨테이너를 기동한 뒤 `$env:STATE_URL='http://127.0.0.1:8191'; npm run dev`로 실행합니다. 상태가 한 서버에 모이므로 한쪽에서 바꾼 내용이 다른 주소의 화면에도 바로 반영됩니다. 개발 중인 코드가 실사용 DB를 직접 고치므로 큰 데이터 변경 전에는 백업을 남깁니다.
 
 ### ComfyUI 워크플로 실행
 
@@ -70,7 +73,7 @@ Docker Compose를 사용하면 ComfyUI GPU 서비스와 ComfyMUI Node.js 서비�
 
 - **Named Volume (2개)**:
   - `comfy-data`: ComfyUI 영속 데이터 (`models/`, `output/`, `input/`, `user/`, `temp/`)
-  - `comfymui-data`: ComfyMUI 영속 데이터 (SQLite DB 및 썸네일 캐시)
+  - `comfymui-data`: ComfyMUI 영속 데이터 (SQLite DB 및 썸네일 캐시). `comfymui-state` 컨테이너(`127.0.0.1:8191`)만 이 볼륨을 열고, 앱 컨테이너(`8189`)와 개발 서버는 `STATE_URL`로 이 컨테이너를 함께 사용합니다.
 - **로컬 모델 연결**: 호스트의 기존 모델 폴더(`HOST_MODELS_DIR`, 기본값: `E:/Models`)를 읽기·쓰기 bind mount로 연결하며, `extra_model_paths.yaml`을 통해 `comfy-data/models`와 함께 검색합니다. 신규 모델 다운로드는 `comfy-data/models`에 기본 저장됩니다. `모델` 메뉴의 Checkpoints와 LoRA 탭에서 CivitAI 다운로드 시 저장 위치를 Docker 볼륨 또는 로컬 모델 폴더로 선택할 수 있으며, 자동 분류는 선택한 저장 위치 아래에 적용됩니다.
 - **출력 폴더 공유**: `comfy-data` 볼륨이 ComfyMUI에도 공유되어 갤러리 조회와 이미지 삭제 쓰기 권한이 유지됩니다.
 

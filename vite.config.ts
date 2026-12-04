@@ -5,9 +5,12 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve, join, dirname } from 'node:path';
 import { openStateDb } from './state-db.mjs';
-import { stateApi, sameStateOrigin, stateApiMiddleware } from './state-api.mjs';
+import { stateApi, sameStateOrigin, stateApiMiddleware, SHARED_API_PATH } from './state-api.mjs';
 import { objectInfoMiddleware } from './object-info.mjs';
 import { automaticProfileService } from './auto-profiles.mjs';
+// With STATE_URL the dev server uses the shared state server (see server.mjs) instead of
+// its own database, so it shows the same state and history as the Docker app.
+const stateUrl = process.env.STATE_URL?.replace(/\/+$/, '') || '';
 export default defineConfig({
   plugins: [
     react(),
@@ -16,6 +19,10 @@ export default defineConfig({
       name: 'dev-thumbnail-proxy',
       configureServer(server) {
         const upstream = process.env.COMFY_URL || 'http://127.0.0.1:8188';
+        if (stateUrl) {
+          server.middlewares.use(objectInfoMiddleware(upstream, { prewarm: true }));
+          return;
+        }
         let database: ReturnType<typeof openStateDb> | undefined;
         if (process.env.STATE_TEST_SOURCE !== '1') {
           const db = openStateDb(process.env.STATE_DB || resolve('data/comfymui.db'));
@@ -110,6 +117,10 @@ export default defineConfig({
   ],
   server: {
     proxy: {
+      // Listed first: Vite uses the first matching entry, and /comfy/thumb is shared.
+      ...(stateUrl
+        ? { [SHARED_API_PATH.source]: { target: stateUrl, changeOrigin: true, xfwd: true } }
+        : {}),
       '/comfy': {
         target: process.env.COMFY_URL || 'http://127.0.0.1:8188',
         changeOrigin: true,

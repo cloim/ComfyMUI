@@ -7,14 +7,36 @@ import { listGallery, invalidateGallery } from './gallery.mjs';
 import { resolve, join, dirname, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { openStateDb } from './state-db.mjs';
-import { stateApi } from './state-api.mjs';
+import { stateApi, SHARED_API_PATH } from './state-api.mjs';
 import { objectInfoMiddleware } from './object-info.mjs';
 import { automaticProfileService } from './auto-profiles.mjs';
 
 const app = express();
 const upstream = process.env.COMFY_URL || 'http://127.0.0.1:8188';
 const statePath = process.env.STATE_DB || resolve('data/comfymui.db');
-const stateDb = openStateDb(statePath);
+// With STATE_URL another server owns the database and the output history, so every app
+// server (Docker, dev) shows the same state and records, and changes arrive live.
+const stateUrl = process.env.STATE_URL?.replace(/\/+$/, '') || '';
+const stateDb = stateUrl ? undefined : openStateDb(statePath);
+if (stateUrl) {
+  app.use(
+    createProxyMiddleware({
+      target: stateUrl,
+      changeOrigin: true,
+      xfwd: true,
+      ws: false,
+      pathFilter: (path) => SHARED_API_PATH.test(path),
+      on: {
+        error: (_error, _req, res) => {
+          if ('writeHead' in res && !res.headersSent) {
+            res.writeHead(502, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: '상태 서버 연결을 확인해 주세요' } }));
+          }
+        },
+      },
+    }),
+  );
+}
 const thumbCacheDir = resolve(process.env.THUMB_CACHE_DIR || '.cache/thumbnails');
 mkdirSync(thumbCacheDir, { recursive: true });
 
@@ -201,12 +223,14 @@ app.post('/api/outputs/delete', express.json({ limit: '256kb' }), async (req, re
   res.json(result);
 });
 
-const databaseApi = stateApi(stateDb, {
-  upstream,
-  sameOrigin,
-  testReset: process.env.STATE_TEST_RESET === '1',
-});
-app.use(databaseApi);
+if (stateDb)
+  app.use(
+    stateApi(stateDb, {
+      upstream,
+      sameOrigin,
+      testReset: process.env.STATE_TEST_RESET === '1',
+    }),
+  );
 
 app.get('/comfy/thumb', handleThumbnail);
 app.get('/comfy-thumb', handleThumbnail);
@@ -258,16 +282,15 @@ const downloadProxy = createProxyMiddleware({
     },
   },
 });
-const automaticProfiles = automaticProfileService(upstream, {
-  database: stateDb,
-  enabled: process.env.STATE_TEST_RESET !== '1',
-  cacheDir: join(
-    dirname(process.env.STATE_DB || resolve('data/comfymui.db')),
-    'generation-profiles',
-  ),
-});
-app.use(automaticProfiles.middleware);
-app.use(objectInfoMiddleware(upstream, { prewarm: true, onInfo: automaticProfiles.observe }));
+const automaticProfiles = stateDb
+  ? automaticProfileService(upstream, {
+      database: stateDb,
+      enabled: process.env.STATE_TEST_RESET !== '1',
+      cacheDir: join(dirname(statePath), 'generation-profiles'),
+    })
+  : undefined;
+if (automaticProfiles) app.use(automaticProfiles.middleware);
+app.use(objectInfoMiddleware(upstream, { prewarm: true, onInfo: automaticProfiles?.observe }));
 app.use('/comfy', downloadProxy);
 app.use('/comfy', proxy);
 if (process.env.STATE_TEST_RESET === '1' && process.env.STATE_TEST_SOURCE === '1') {
