@@ -25,14 +25,20 @@ test('저장된 워크플로의 입력을 채워 실행하고 다시 열어도 �
   const prompt = page.getByRole('textbox', { name: 'Scene', exact: true });
   await expect(prompt).toHaveValue('a lighthouse');
   await expect(page.getByRole('textbox', { name: '네거티브 프롬프트' })).toHaveValue('blurry');
-  await expect(page.getByRole('spinbutton', { name: '너비' })).toHaveValue('512');
-  await expect(page.getByRole('spinbutton', { name: '높이' })).toHaveValue('768');
+  // The size is set by ratio and megapixels; 512 × 768 reads as 2:3 at 0.38 MP.
+  await expect(page.getByRole('spinbutton', { name: '너비' })).toHaveCount(0);
+  await expect(page.getByRole('combobox', { name: '크기 비율' })).toHaveValue('2:3');
+  await expect(page.getByRole('combobox', { name: '크기 메가픽셀' })).toHaveValue('0.38');
+  await expect(page.getByLabel('크기 픽셀')).toHaveText('512 × 768');
   // The workflow saves its seed on randomize, so a new seed is drawn until switched off.
   const random = page.getByRole('switch', { name: 'Seed 매번 새로 만들기' });
   await expect(random).toBeChecked();
 
   await prompt.fill('a lighthouse at dusk');
-  await page.getByRole('spinbutton', { name: '너비' }).fill('640');
+  await page.getByRole('combobox', { name: '크기 메가픽셀' }).selectOption('1');
+  await expect(page.getByLabel('크기 픽셀')).toHaveText('832 × 1248');
+  await page.getByRole('combobox', { name: '크기 비율' }).selectOption('3:4');
+  await expect(page.getByRole('combobox', { name: '크기 메가픽셀' })).toHaveValue('1');
   await random.uncheck();
   await page.getByRole('spinbutton', { name: 'Seed' }).fill('7');
   const submitted = page.waitForRequest(isPrompt);
@@ -40,7 +46,7 @@ test('저장된 워크플로의 입력을 채워 실행하고 다시 열어도 �
   const body = (await submitted).postDataJSON();
   expect(body.prompt['2'].inputs.text).toBe('a lighthouse at dusk');
   expect(body.prompt['3'].inputs.text).toBe('blurry');
-  expect(body.prompt['4'].inputs).toMatchObject({ width: 640, height: 768 });
+  expect(body.prompt['4'].inputs).toMatchObject({ width: 880, height: 1184 });
   expect(body.prompt['5'].inputs).toMatchObject({ seed: 7, steps: 8, cfg: 4 });
   expect(body.prompt['7'].inputs).toEqual({ images: ['6', 0], filename_prefix: 'workflow' });
   await expect(page.getByText('생성 완료', { exact: true })).toBeVisible({ timeout: 15000 });
@@ -70,6 +76,8 @@ test('저장된 워크플로의 입력을 채워 실행하고 다시 열어도 �
     'a lighthouse at dusk',
   );
   await expect(page.getByRole('spinbutton', { name: 'Seed' })).toHaveValue('7');
+  await expect(page.getByRole('combobox', { name: '크기 비율' })).toHaveValue('3:4');
+  await expect(page.getByRole('combobox', { name: '크기 메가픽셀' })).toHaveValue('1');
 });
 
 test('서버에서 지운 워크플로는 불러오지 않고 선택을 해제한다', async ({ page, request }) => {
@@ -197,43 +205,31 @@ test('입력 항목을 골라 저장하고 추천 항목으로 되돌린다', as
   await editor.getByRole('checkbox', { name: /네거티브 프롬프트/ }).uncheck();
   // Steps was added last; the keyboard drag moves it to the top, the arrow swaps the size.
   const order = editor.getByRole('list', { name: '표시 순서' });
-  await expect(order.getByRole('listitem')).toHaveText([
-    /Scene/,
-    /너비/,
-    /높이/,
-    /Seed/,
-    /스텝 수/,
-  ]);
+  // Width and height are one size item.
+  await expect(order.getByRole('listitem')).toHaveText([/Scene/, /크기/, /Seed/, /스텝 수/]);
   await order.getByRole('button', { name: '스텝 수 순서 변경' }).focus();
   // dnd-kit moves one slot per key once the previous move has been measured.
-  for (const key of ['Space', 'ArrowUp', 'ArrowUp', 'ArrowUp', 'ArrowUp', 'Space']) {
+  for (const key of ['Space', 'ArrowUp', 'ArrowUp', 'ArrowUp', 'Space']) {
     await page.keyboard.press(key);
     await page.waitForTimeout(150);
   }
-  await order.getByRole('button', { name: '너비 아래로' }).click();
-  await expect(order.getByRole('listitem')).toHaveText([
-    /스텝 수/,
-    /Scene/,
-    /높이/,
-    /너비/,
-    /Seed/,
-  ]);
+  await order.getByRole('button', { name: '크기 아래로' }).click();
+  await expect(order.getByRole('listitem')).toHaveText([/스텝 수/, /Scene/, /Seed/, /크기/]);
   await editor.getByRole('button', { name: '완료' }).click();
   await expect(page.getByRole('textbox', { name: '네거티브 프롬프트' })).toHaveCount(0);
   const top = async (control: ReturnType<Page['getByRole']>) => (await control.boundingBox())!.y;
   const shown = [
     page.getByRole('spinbutton', { name: '스텝 수' }),
     page.getByRole('textbox', { name: 'Scene 만들고 싶은 것' }),
-    page.getByRole('spinbutton', { name: '높이' }),
-    page.getByRole('spinbutton', { name: '너비' }),
     page.getByRole('spinbutton', { name: 'Seed' }),
+    page.getByRole('combobox', { name: '크기 비율' }),
   ];
   const positions = [];
   for (const control of shown) positions.push(await top(control));
   expect(positions).toEqual([...positions].sort((a, b) => a - b));
   await page.getByRole('spinbutton', { name: '스텝 수' }).fill('12');
   // Saved as changes to the suggestion and an order, not as a fixed list.
-  const shownIds = ['5#steps', '2#text', '4#height', '4#width', '5#seed'];
+  const shownIds = ['5#steps', '2#text', '5#seed', '4#width', '4#height'];
   await expect
     .poll(async () => {
       const saved = (await savedState(page, 'cm-workflow-inputs'))?.['Mock/Text to Image.json'];

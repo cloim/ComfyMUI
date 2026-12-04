@@ -779,6 +779,64 @@ export function fieldLabel(source: WidgetSource, role: FieldRole) {
   return knownInput(source.widget) ? name : `${source.title} · ${name}`;
 }
 
+// A width and height pair is set as an aspect ratio and a pixel count. One megapixel is
+// 1024 × 1024, as in ComfyUI's own megapixel inputs.
+export const sizeRatios = ['1:1', '4:3', '3:4', '3:2', '2:3', '16:9', '9:16', '21:9', '9:21'];
+export const megapixelSteps = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];
+export type SizeChoice = { ratio: string; megapixels: number };
+const MEGAPIXEL = 1024 * 1024;
+const ratioValue = (ratio: string) => {
+  const [a, b] = ratio.split(':').map(Number);
+  return a / b;
+};
+const isPixelSize = (s: WidgetSource) =>
+  typeof s.value === 'number' &&
+  !s.widget.includes('.') &&
+  /^(width|height)(_\d+)?$/.test(s.widget) &&
+  (Boolean(s.promoted) || /Empty|Latent|Resolution/i.test(s.nodeType));
+const nodeOf = (s: WidgetSource) => s.id.slice(0, s.id.lastIndexOf('#'));
+
+// The width field of each pair with the height set on the same node.
+export function sizePairs(sources: WidgetSource[]) {
+  const sizes = sources.filter(isPixelSize);
+  const pairs = new Map<string, string>();
+  for (const width of sizes.filter((s) => s.widget.startsWith('width'))) {
+    const height = sizes.find(
+      (s) => s.widget === width.widget.replace('width', 'height') && nodeOf(s) === nodeOf(width),
+    );
+    if (height) pairs.set(width.id, height.id);
+  }
+  return pairs;
+}
+
+// The pixel size for a ratio and pixel count, on a 16 pixel grid within the node's limits.
+export function sizeFor(choice: SizeChoice, width: WidgetSource, height: WidgetSource) {
+  const area = choice.megapixels * MEGAPIXEL;
+  const ratio = ratioValue(choice.ratio);
+  const fit = (s: WidgetSource, value: number) => {
+    const option = (key: string, fallback: number) =>
+      typeof s.spec?.[1]?.[key] === 'number' ? (s.spec[1][key] as number) : fallback;
+    const grid = Math.max(16, option('step', 1));
+    const min = Math.ceil(option('min', 16) / grid) * grid;
+    const max = Math.floor(option('max', 8192) / grid) * grid;
+    return Math.min(max, Math.max(min, Math.round(value / grid) * grid));
+  };
+  return {
+    width: fit(width, Math.sqrt(area * ratio)),
+    height: fit(height, Math.sqrt(area / ratio)),
+  };
+}
+
+// The ratio and pixel count a size reads as: the nearest listed ratio, and a listed pixel
+// count when within 5 % of it (832 × 1216 reads as 1 MP), else the count itself.
+export function sizeChoice(width: number, height: number): SizeChoice {
+  const off = (ratio: string) => Math.abs(Math.log(width / height / ratioValue(ratio)));
+  const ratio = sizeRatios.reduce((best, r) => (off(r) < off(best) ? r : best));
+  const megapixels = (width * height) / MEGAPIXEL;
+  const step = megapixelSteps.find((p) => Math.abs(megapixels / p - 1) < 0.05);
+  return { ratio, megapixels: step ?? Math.round(megapixels * 100) / 100 };
+}
+
 // The value to send for each run: the user's entry, or a fresh seed for seeds left on
 // "randomize" (fields switched to a fixed seed keep their value).
 export function runOverrides(
@@ -1027,9 +1085,11 @@ export function reorderFields(c: CompiledWorkflow, prefs: FieldPrefs, shown: str
 // order (see FieldPrefs), entered values and the per-seed "new seed every run" switch. A
 // prompt field is written from a Korean request (`intents`) unless switched to `direct`;
 // `converted` is the request the current prompt text was written from. `loras` are chained
-// after the workflow's LoRA.
+// after the workflow's LoRA. `sizes` keeps the ratio and pixel count picked for a width
+// field, while its width and height still match them.
 export type WorkflowInputs = FieldPrefs & {
   loras?: ExtraLora[];
+  sizes?: Record<string, SizeChoice>;
   values: WorkflowValues;
   random: Record<string, boolean>;
   intents?: Record<string, string>;

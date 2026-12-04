@@ -20,6 +20,9 @@ import {
   rerunValues,
   runOverrides,
   runSeeds,
+  sizeChoice,
+  sizeFor,
+  sizePairs,
   suggestFields,
   switchGroups,
   workflowSettings,
@@ -716,6 +719,33 @@ describe('workflow jobs', () => {
     });
     const small = { values: { '4#width': 256, '4#height': 256 } };
     expect(rerunValues(sources, small, 'smaller', () => 1)).toBeNull();
+  });
+
+  it('sets a width and height pair by aspect ratio and megapixels', () => {
+    const { sources } = compileWorkflow(textToImage(), info);
+    expect(sizePairs(sources)).toEqual(new Map([['4#width', '4#height']]));
+    const width = sources.find((s) => s.id === '4#width')!;
+    const height = sources.find((s) => s.id === '4#height')!;
+    // One megapixel is 1024 × 1024, and sizes land on a 16 pixel grid.
+    expect(sizeFor({ ratio: '1:1', megapixels: 1 }, width, height)).toEqual({
+      width: 1024,
+      height: 1024,
+    });
+    expect(sizeFor({ ratio: '16:9', megapixels: 1 }, width, height)).toEqual({
+      width: 1360,
+      height: 768,
+    });
+    expect(sizeFor({ ratio: '2:3', megapixels: 0.5 }, width, height)).toEqual({
+      width: 592,
+      height: 880,
+    });
+    // The node's limits hold.
+    const narrow = { ...width, spec: ['INT', { min: 16, max: 1024 }] } as WidgetSource;
+    expect(sizeFor({ ratio: '21:9', megapixels: 4 }, narrow, height).width).toBe(1024);
+    // A saved size reads as the nearest ratio, and as a listed pixel count when close to one.
+    expect(sizeChoice(832, 1216)).toEqual({ ratio: '2:3', megapixels: 1 });
+    expect(sizeChoice(512, 768)).toEqual({ ratio: '2:3', megapixels: 0.38 });
+    expect(sizeChoice(1360, 768)).toEqual({ ratio: '16:9', megapixels: 1 });
   });
 
   it('describes a run for the history from its graph', () => {

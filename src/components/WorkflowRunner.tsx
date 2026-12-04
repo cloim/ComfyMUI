@@ -35,6 +35,11 @@ import {
   reorderFields,
   runOverrides,
   runSeeds,
+  megapixelSteps,
+  sizeChoice,
+  sizeFor,
+  sizePairs,
+  sizeRatios,
   specChoices,
   suggestFields,
   switchGroups,
@@ -42,6 +47,7 @@ import {
   type CompiledWorkflow,
   type ExtraLora,
   type FieldRole,
+  type SizeChoice,
   type SwitchGroup,
   type WidgetSource,
   type WorkflowEntry,
@@ -211,6 +217,43 @@ export function WorkflowRunner() {
     );
   }
   const inCard = new Set([...loraCards.values()].flat());
+  // A width and height pair shows as one size, set by ratio and pixel count, at the place of
+  // whichever of the two comes first.
+  const pairs = useMemo(() => sizePairs(compiled?.sources || []), [compiled]);
+  const sizeCards = new Map<string, [string, string]>();
+  for (const [width, height] of pairs) {
+    const first = fields.find((id) => id === width || id === height);
+    if (!first) continue;
+    sizeCards.set(first, [width, height]);
+    inCard.add(first === width ? height : width);
+  }
+  const sizeLabel = (width: string) =>
+    (fields.includes(width)
+      ? labels[fields.indexOf(width)]
+      : fieldLabel(sources.get(width)!, 'size')
+    ).replace('너비', '크기');
+  const pixels = (id: string) => {
+    const value = Number(valueOf(sources.get(id)!));
+    return Number.isFinite(value) && value > 0 ? value : Number(sources.get(id)!.value);
+  };
+  // The picked ratio and pixel count while the size still matches them, else what it reads as.
+  function choiceOf(width: string, height: string): SizeChoice {
+    const kept = inputs.sizes?.[width];
+    const size = { width: pixels(width), height: pixels(height) };
+    if (kept) {
+      const made = sizeFor(kept, sources.get(width)!, sources.get(height)!);
+      if (made.width === size.width && made.height === size.height) return kept;
+    }
+    return sizeChoice(size.width, size.height);
+  }
+  function setSize(width: string, height: string, choice: SizeChoice) {
+    const size = sizeFor(choice, sources.get(width)!, sources.get(height)!);
+    update((current) => ({
+      ...current,
+      values: { ...current.values, [width]: size.width, [height]: size.height },
+      sizes: { ...current.sizes, [width]: choice },
+    }));
+  }
   // A LoRA node the author named (such as a style LoRA) keeps its name.
   const cardLabel = (id: string) =>
     sources.get(id)!.customTitle ||
@@ -279,6 +322,7 @@ export function WorkflowRunner() {
       intents: keep(current.intents),
       converted: keep(current.converted),
       direct: keep(current.direct),
+      sizes: keep(current.sizes),
     };
   }
   // The earlier fixed `fields` list is replaced by the equivalent changes on first edit.
@@ -445,73 +489,82 @@ export function WorkflowRunner() {
     const source = sources.get(id)!;
     const strengths = loraCards.get(id) || [];
     const both = strengths.length > 1;
-    const field =
-      loraCards.has(id) && typeof valueOf(source) === 'string' ? (
-        <LoraCard
-          key={id}
-          label={cardLabel(id)}
-          name={valueOf(source) as string}
-          choices={fieldChoices(source, valueOf(source), familyAssignments)}
-          onName={(name) => setValue(id, name)}
-          strengths={strengths.map((x) => ({
-            label: `${cardLabel(id)} ${both ? (/clip/.test(x) ? 'CLIP 강도' : '모델 강도') : '강도'}`,
-            value: Number(valueOf(sources.get(x)!)),
-            onChange: (value) => setValue(x, value),
-          }))}
-        />
-      ) : roles.get(id) === 'prompt' && encoder && typeof valueOf(source) === 'string' ? (
-        <PromptField
-          key={id}
-          label={labels[index]}
-          korean={korean(id)}
-          intent={intentOf(id)}
-          prompt={valueOf(source) as string}
-          stale={stale([id]).length > 0}
-          writing={writing === id}
-          disabled={Boolean(writing) || running}
-          onKorean={(on) =>
-            update((current) => ({
-              ...current,
-              direct: { ...current.direct, [id]: !on },
-            }))
-          }
-          onIntent={(text) =>
-            update((current) => ({
-              ...current,
-              intents: { ...current.intents, [id]: text },
-            }))
-          }
-          // An edited prompt stands for the current request and is kept.
-          onPrompt={(text) =>
-            update((current) => ({
-              ...current,
-              values: { ...current.values, [id]: text },
-              converted: { ...current.converted, [id]: current.intents?.[id] ?? '' },
-            }))
-          }
-          onPreview={() => void preview(id)}
-        />
-      ) : (
-        <WorkflowField
-          key={id}
-          source={source}
-          role={roles.get(id)!}
-          label={labels[index]}
-          value={valueOf(source)}
-          choices={fieldChoices(source, valueOf(source), familyAssignments)}
-          random={inputs.random[id] ?? source.control === 'randomize'}
-          base={base}
-          uploading={uploading === id}
-          onChange={(value) => setValue(id, value)}
-          onRandom={(random) =>
-            update((current) => ({
-              ...current,
-              random: { ...current.random, [id]: random },
-            }))
-          }
-          onUpload={(file) => void upload(source, file)}
-        />
-      );
+    const isLoraCard = loraCards.has(id) && typeof valueOf(source) === 'string';
+    const pair = sizeCards.get(id);
+    const field = pair ? (
+      <SizeField
+        key={id}
+        label={sizeLabel(pair[0])}
+        choice={choiceOf(...pair)}
+        size={{ width: pixels(pair[0]), height: pixels(pair[1]) }}
+        onChange={(choice) => setSize(...pair, choice)}
+      />
+    ) : isLoraCard ? (
+      <LoraCard
+        key={id}
+        label={cardLabel(id)}
+        name={valueOf(source) as string}
+        choices={fieldChoices(source, valueOf(source), familyAssignments)}
+        onName={(name) => setValue(id, name)}
+        strengths={strengths.map((x) => ({
+          label: `${cardLabel(id)} ${both ? (/clip/.test(x) ? 'CLIP 강도' : '모델 강도') : '강도'}`,
+          value: Number(valueOf(sources.get(x)!)),
+          onChange: (value) => setValue(x, value),
+        }))}
+      />
+    ) : roles.get(id) === 'prompt' && encoder && typeof valueOf(source) === 'string' ? (
+      <PromptField
+        key={id}
+        label={labels[index]}
+        korean={korean(id)}
+        intent={intentOf(id)}
+        prompt={valueOf(source) as string}
+        stale={stale([id]).length > 0}
+        writing={writing === id}
+        disabled={Boolean(writing) || running}
+        onKorean={(on) =>
+          update((current) => ({
+            ...current,
+            direct: { ...current.direct, [id]: !on },
+          }))
+        }
+        onIntent={(text) =>
+          update((current) => ({
+            ...current,
+            intents: { ...current.intents, [id]: text },
+          }))
+        }
+        // An edited prompt stands for the current request and is kept.
+        onPrompt={(text) =>
+          update((current) => ({
+            ...current,
+            values: { ...current.values, [id]: text },
+            converted: { ...current.converted, [id]: current.intents?.[id] ?? '' },
+          }))
+        }
+        onPreview={() => void preview(id)}
+      />
+    ) : (
+      <WorkflowField
+        key={id}
+        source={source}
+        role={roles.get(id)!}
+        label={labels[index]}
+        value={valueOf(source)}
+        choices={fieldChoices(source, valueOf(source), familyAssignments)}
+        random={inputs.random[id] ?? source.control === 'randomize'}
+        base={base}
+        uploading={uploading === id}
+        onChange={(value) => setValue(id, value)}
+        onRandom={(random) =>
+          update((current) => ({
+            ...current,
+            random: { ...current.random, [id]: random },
+          }))
+        }
+        onUpload={(file) => void upload(source, file)}
+      />
+    );
     const lora = id === loraField ? loraBlock : null;
     if (!groups.has(id)) return [field, lora];
     return (
@@ -678,6 +731,7 @@ export function WorkflowRunner() {
           onClose={() => setEditing(false)}
           workflow={compiled}
           fields={fields}
+          pairs={pairs}
           customized={Boolean(
             inputs.fields || inputs.order || inputs.added?.length || inputs.hidden?.length,
           )}
@@ -749,6 +803,61 @@ function LoraCard({
           onChange={strength.onChange}
         />
       ))}
+    </div>
+  );
+}
+
+// A width and height pair set by aspect ratio and pixel count, with the size it makes.
+function SizeField({
+  label,
+  choice,
+  size,
+  onChange,
+}: {
+  label: string;
+  choice: SizeChoice;
+  size: { width: number; height: number };
+  onChange: (choice: SizeChoice) => void;
+}) {
+  const steps = megapixelSteps.includes(choice.megapixels)
+    ? megapixelSteps
+    : [...megapixelSteps, choice.megapixels].sort((a, b) => a - b);
+  const shape = (ratio: string) => {
+    const [a, b] = ratio.split(':').map(Number);
+    return a > b ? '가로' : a < b ? '세로' : '정사각';
+  };
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      <div className="flex min-h-4 items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-ink/80">{label}</span>
+        <span className="font-mono text-2xs text-muted" aria-label={`${label} 픽셀`}>
+          {size.width} × {size.height}
+        </span>
+      </div>
+      <div className="grid min-w-0 grid-cols-2 gap-2">
+        <SelectControl
+          aria-label={`${label} 비율`}
+          value={choice.ratio}
+          onChange={(e) => onChange({ ...choice, ratio: e.target.value })}
+        >
+          {sizeRatios.map((ratio) => (
+            <option key={ratio} value={ratio}>
+              {ratio} {shape(ratio)}
+            </option>
+          ))}
+        </SelectControl>
+        <SelectControl
+          aria-label={`${label} 메가픽셀`}
+          value={String(choice.megapixels)}
+          onChange={(e) => onChange({ ...choice, megapixels: Number(e.target.value) })}
+        >
+          {steps.map((step) => (
+            <option key={step} value={String(step)}>
+              {step} MP
+            </option>
+          ))}
+        </SelectControl>
+      </div>
     </div>
   );
 }
@@ -1078,6 +1187,7 @@ function FieldEditor({
   onClose,
   workflow,
   fields,
+  pairs,
   customized,
   onToggle,
   onReorder,
@@ -1087,6 +1197,7 @@ function FieldEditor({
   onClose: () => void;
   workflow: CompiledWorkflow;
   fields: string[];
+  pairs: Map<string, string>;
   customized: boolean;
   onToggle: (id: string, on: boolean) => void;
   onReorder: (shown: string[]) => void;
@@ -1100,12 +1211,34 @@ function FieldEditor({
   const labels = uniqueLabels(
     fields.map((id) => fieldLabel(byId.get(id)!, fieldRole(byId.get(id)!, workflow.graph))),
   );
-  const labelOf = (id: string) => labels[fields.indexOf(id)] || id;
-  const move = (index: number, by: number) => {
-    const next = [...fields];
-    [next[index], next[index + by]] = [next[index + by], next[index]];
-    onReorder(next);
+  // A width and height pair is one size item: listed once, moved and shown together.
+  const partner = new Map<string, string>();
+  for (const [width, height] of pairs) partner.set(width, height).set(height, width);
+  const items = fields.filter(
+    (id) => !partner.has(id) || fields.find((x) => x === id || x === partner.get(id)) === id,
+  );
+  const expand = (list: string[]) =>
+    list.flatMap((id) =>
+      partner.has(id) && fields.includes(partner.get(id)!) ? [id, partner.get(id)!] : [id],
+    );
+  const reorder = (list: string[]) => onReorder(expand(list));
+  const labelOf = (id: string) => {
+    const label = labels[fields.indexOf(id)] || id;
+    return partner.has(id) ? label.replace(/너비|높이/, '크기') : label;
   };
+  const detailOf = (id: string) => {
+    const source = byId.get(id)!;
+    const other = partner.has(id) && byId.get(partner.get(id)!);
+    return other
+      ? `${source.title} · ${[source.widget, other.widget].sort().reverse().join(' · ')}`
+      : `${source.title} · ${source.widget}`;
+  };
+  const move = (index: number, by: number) => {
+    const next = [...items];
+    [next[index], next[index + by]] = [next[index + by], next[index]];
+    reorder(next);
+  };
+  const heights = new Set(pairs.values());
   return (
     <Modal
       title="입력 항목 편집"
@@ -1130,7 +1263,7 @@ function FieldEditor({
         </>
       }
     >
-      {fields.length > 0 && (
+      {items.length > 0 && (
         <section className="mb-4">
           <h3 className="mb-1 text-xs font-semibold">표시 순서</h3>
           <p className="mb-2 text-2xs leading-relaxed text-muted">
@@ -1139,19 +1272,17 @@ function FieldEditor({
           <SortableList
             label="표시 순서"
             className="flex flex-col gap-1"
-            items={fields}
+            items={items}
             getItemLabel={labelOf}
-            onReorder={onReorder}
+            onReorder={reorder}
             renderItem={(id, handle) => {
-              const index = fields.indexOf(id);
+              const index = items.indexOf(id);
               return (
                 <div className="flex min-h-11 min-w-0 items-center gap-1 rounded-lg border border-line bg-white pr-1">
                   {handle}
                   <span className="min-w-0 flex-1 py-1.5">
                     <span className="block truncate text-xs font-medium">{labelOf(id)}</span>
-                    <span className="block truncate text-2xs text-muted">
-                      {byId.get(id)?.title} · {byId.get(id)?.widget}
-                    </span>
+                    <span className="block truncate text-2xs text-muted">{detailOf(id)}</span>
                   </span>
                   <IconButton
                     icon={ChevronUp}
@@ -1162,7 +1293,7 @@ function FieldEditor({
                   <IconButton
                     icon={ChevronDown}
                     label={`${labelOf(id)} 아래로`}
-                    disabled={index === fields.length - 1}
+                    disabled={index === items.length - 1}
                     onClick={() => move(index, 1)}
                   />
                 </div>
@@ -1181,8 +1312,11 @@ function FieldEditor({
             <legend className="px-1 text-xs font-semibold">{title}</legend>
             <div className="flex flex-col">
               {sources.map((source) => {
+                if (heights.has(source.id)) return null;
                 const role = fieldRole(source, workflow.graph);
-                const checked = fields.includes(source.id);
+                const height = pairs.get(source.id);
+                const ids = height ? [source.id, height] : [source.id];
+                const checked = ids.some((id) => fields.includes(id));
                 return (
                   <label
                     key={source.id}
@@ -1192,12 +1326,18 @@ function FieldEditor({
                       type="checkbox"
                       className="h-4 w-4 shrink-0 accent-olive"
                       checked={checked}
-                      onChange={(e) => onToggle(source.id, e.target.checked)}
+                      onChange={(e) => ids.forEach((id) => onToggle(id, e.target.checked))}
                     />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium">{fieldLabel(source, role)}</span>
+                      <span className="block truncate font-medium">
+                        {height
+                          ? fieldLabel(source, role).replace('너비', '크기')
+                          : fieldLabel(source, role)}
+                      </span>
                       <span className="block truncate text-2xs text-muted">
-                        {source.widget} · {String(source.value).slice(0, 60) || '(비어 있음)'}
+                        {height
+                          ? `${source.widget} · ${byId.get(height)!.widget} · ${source.value} × ${byId.get(height)!.value}`
+                          : `${source.widget} · ${String(source.value).slice(0, 60) || '(비어 있음)'}`}
                       </span>
                     </span>
                     {notInstalled(source, source.value) && (
