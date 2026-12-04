@@ -58,7 +58,7 @@ class Graph:
                 node['widgets_values'].append(value)
                 if spec[0] == 'COMFY_DYNAMICCOMBO_V3':
                     self._options(node, name, spec, value, widgets)
-                if spec[0] == 'INT' and opts.get('control_after_generate'):
+                if spec[0] == 'INT' and (opts.get('control_after_generate') or name in ('seed', 'noise_seed')):
                     node['widgets_values'].append(widgets.get(name + '/control', 'fixed'))
                 if name in inputs:
                     self._port(node, name, spec[0] if isinstance(spec[0], str) else 'COMBO', inputs[name], widget=True)
@@ -87,6 +87,8 @@ class Graph:
                 choices = sub_spec[0] if isinstance(sub_spec[0], list) else [o.get('key', o) if isinstance(o, dict) else o for o in opts.get('options', [])]
                 value = choices[0] if choices else None
             node['widgets_values'].append(value)
+            if sub_spec[0] == 'INT' and (opts.get('control_after_generate') or sub in ('seed', 'noise_seed')):
+                node['widgets_values'].append(widgets.get(name + '/control', 'fixed'))
             if sub_spec[0] == 'COMFY_DYNAMICCOMBO_V3':
                 self._options(node, name, sub_spec, value, widgets)
 
@@ -154,6 +156,7 @@ KREA_STYLE = 'Krea2/krea2_style_reference.safetensors'
 QWEN = 'Qwen 2.1/qwen_image_2.1_turbo_int8_convrot.safetensors'
 QWEN_CLIP = 'qwen3vl_8b_int8_convrot.safetensors'
 QWEN_VAE = 'qwen_image_2.1_vae_bf16.safetensors'
+QWEN_LORA = ''
 # The 8-step schedule of the official Qwen Image 2.1 Turbo templates.
 QWEN_SIGMAS = '1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0'
 H3_T2V = 'MiniMax H3/minimax_h3_fl2va_pruned_int8_convrot.safetensors'
@@ -163,6 +166,16 @@ H3_VAE = 'MinimaxH3/minimax_h3_video_vae_fp16.safetensors'
 H3_AUDIO = 'MinimaxH3/minimax_h3_audio_vae_fp32.safetensors'
 # Frame count at 24 fps on the model's 17k+5 grid, as in the official templates.
 H3_FRAMES = 'max(5, round(a * 24)) + (5 - (max(5, round(a * 24)) % 17)) % 17'
+UPSCALE_MODEL = 'ClearRealityV1/4x-ClearRealityV1_Soft.pth'
+UPSCALE_DIM = 'min(8192, max(64, round(a * b / 16) * 16))'
+DESCRIBE_SYSTEM = (
+    'You are an expert prompt writer for text-to-image models (Flux, Krea, Qwen Image). '
+    'Describe the attached image accurately as one concise paragraph of natural English prose '
+    '(60 to 120 words) suitable for recreating the image. Cover subject, appearance, expression, '
+    'clothing, pose, setting, background, lighting, color palette, composition, framing, and '
+    'camera/lens style. If the user provides an additional instruction (in Korean or English), '
+    'follow it. Output only the final prompt text with no preamble, headings, quotes, or markdown.'
+)
 SIZE = {'width': 896, 'height': 1152}
 PHOTO = 'example.png'
 SEED = {'seed/control': 'randomize'}
@@ -194,11 +207,10 @@ def flux(kind):
         latent = g.add('VAEEncode', None, {}, {'pixels': (scaled, 0), 'vae': (vae, 0)})
         positive = g.add('ReferenceLatent', None, {}, {'conditioning': (text, 0), 'latent': (latent, 0)})
     elif kind == 'reference':
-        first = g.add('LoadImage', '참조 이미지 1', {'image': PHOTO})
-        second = g.add('LoadImage', '참조 이미지 2', {'image': 'dog.jpg'})
+        first = g.add('LoadImage', '참조 이미지', {'image': PHOTO})
         # The official Kontext template joins several references side by side.
         joined = g.add('ImageStitch', None, {'direction': 'right', 'match_image_size': True},
-                       {'image1': (first, 0), 'image2': (second, 0)})
+                       {'image1': (first, 0)})
         scaled = g.add('FluxKontextImageScale', None, {}, {'image': (joined, 0)})
         encoded = g.add('VAEEncode', None, {}, {'pixels': (scaled, 0), 'vae': (vae, 0)})
         positive = g.add('ReferenceLatent', None, {}, {'conditioning': (text, 0), 'latent': (encoded, 0)})
@@ -266,6 +278,8 @@ def krea(kind):
 def qwen(kind):
     g = Graph()
     unet = g.add('UNETLoader', None, {'unet_name': QWEN})
+    if kind == 'edit':
+        unet = lora_switch(g, unet, QWEN_LORA, 1.0)
     model = g.add('QwenImage21Cache', None, {'device': 'auto', 'dtype': 'default'}, {'model': (unet, 0)})
     clip = g.add('CLIPLoader', None, {'clip_name': QWEN_CLIP, 'type': 'qwen_image'})
     vae = g.add('VAELoader', None, {'vae_name': QWEN_VAE})
@@ -273,8 +287,7 @@ def qwen(kind):
     if kind == 'edit':
         inputs['images.image_1'] = (g.add('LoadImage', '편집할 이미지', {'image': PHOTO}), 0)
     if kind == 'reference':
-        inputs['images.image_1'] = (g.add('LoadImage', '참조 이미지 1', {'image': PHOTO}), 0)
-        inputs['images.image_2'] = (g.add('LoadImage', '참조 이미지 2', {'image': 'dog.jpg'}), 0)
+        inputs['images.image_1'] = (g.add('LoadImage', '참조 이미지', {'image': PHOTO}), 0)
     if kind != 'generate':
         inputs['vae'] = (vae, 0)
     # resolution 0 keeps an edited photo at its own size; references are read at about 1 MP.
@@ -303,11 +316,9 @@ def h3(kind):
     frames = g.add('ComfyMathExpression', None, {'expression': H3_FRAMES}, {'values.a': (seconds, 0)})
     common = {'clip': (clip, 0), 'vae': (vae, 0), 'width': (size, 0), 'height': (size, 1), 'length': (frames, 1)}
     if kind == 'reference':
-        first = g.add('LoadImage', '참조 이미지 1', {'image': PHOTO})
-        second = g.add('LoadImage', '참조 이미지 2', {'image': 'dog.jpg'})
+        first = g.add('LoadImage', '참조 이미지', {'image': PHOTO})
         cond = g.add('MiniMaxH3ReferenceToVideo', '프롬프트', {'prompt': '', 'ref_image_size': 'match'},
-                     {**common, 'audio_vae': (audio_vae, 0), 'ref_images.ref_image_0': (first, 0),
-                      'ref_images.ref_image_1': (second, 0)})
+                     {**common, 'audio_vae': (audio_vae, 0), 'ref_images.ref_image_0': (first, 0)})
     else:
         cond = g.add('MiniMaxH3ImageToVideo', '프롬프트', {'prompt': ''}, common)
     guider = g.add('BasicGuider', None, {}, {'model': (unet, 0), 'conditioning': (cond, 0)})
@@ -324,6 +335,57 @@ def h3(kind):
     return g
 
 
+def upscale():
+    g = Graph()
+    photo = g.add('LoadImage', '업스케일할 이미지', {'image': PHOTO})
+    upscaler = g.add('UpscaleModelLoader', None, {'model_name': UPSCALE_MODEL})
+    scale = g.add('PrimitiveFloat', '배율', {'value': 2.0})
+    enlarged = g.add('ImageUpscaleWithModel', None, {},
+                     {'upscale_model': (upscaler, 0), 'image': (photo, 0)})
+    dims = g.add('GetImageSize', None, {}, {'image': (photo, 0)})
+    width = g.add('ComfyMathExpression', None, {'expression': UPSCALE_DIM},
+                  {'values.a': (dims, 0), 'values.b': (scale, 0)})
+    height = g.add('ComfyMathExpression', None, {'expression': UPSCALE_DIM},
+                   {'values.a': (dims, 1), 'values.b': (scale, 0)})
+    resized = g.add('ImageScale', None, {'upscale_method': 'lanczos', 'crop': 'disabled'},
+                    {'image': (enlarged, 0), 'width': (width, 1), 'height': (height, 1)})
+    refine_on = g.add('PrimitiveBoolean', '디테일 보정', {'value': False})
+    unet = g.add('UNETLoader', None, {'unet_name': KREA})
+    clip = g.add('CLIPLoader', None, {'clip_name': KREA_CLIP, 'type': 'krea2'})
+    vae = g.add('VAELoader', None, {'vae_name': KREA_VAE})
+    text = g.add('CLIPTextEncode', '프롬프트', {'text': ''}, {'clip': (clip, 0)})
+    negative = g.add('ConditioningZeroOut', None, {}, {'conditioning': (text, 0)})
+    strength = g.add('PrimitiveFloat', '보정 강도', {'value': 0.2})
+    refined = g.add('UltimateSDUpscaleNoUpscale', None,
+                    {**SEED, 'steps': 8, 'cfg': 1, 'sampler_name': 'euler', 'scheduler': 'simple',
+                     'denoise': 0.2, 'mode_type': 'Linear', 'tile_width': 1024, 'tile_height': 1024,
+                     'mask_blur': 16, 'tile_padding': 64, 'seam_fix_mode': 'None',
+                     'force_uniform_tiles': True, 'tiled_decode': True, 'batch_size': 1},
+                    {'upscaled_image': (resized, 0), 'model': (unet, 0), 'positive': (text, 0),
+                     'negative': (negative, 0), 'vae': (vae, 0), 'denoise': (strength, 0)})
+    out = g.add('ComfySwitchNode', None, {'switch': False},
+                {'on_false': (resized, 0), 'on_true': (refined, 0), 'switch': (refine_on, 0)})
+    save_image(g, out, 'Upscale/upscale')
+    return g
+
+
+def describe():
+    g = Graph()
+    photo = g.add('LoadImage', '묘사할 이미지', {'image': PHOTO})
+    system = g.add('PrimitiveString', None, {'value': DESCRIBE_SYSTEM})
+    gen = g.add('ComfyMUIGPUTextGenerate', '추가 요청',
+                {'clip_name': KREA_CLIP, 'type': 'krea2', 'prompt': '', 'max_length': 420,
+                 'sampling_mode': 'on', 'sampling_mode.temperature': 0.4,
+                 'sampling_mode.top_k': 64, 'sampling_mode.top_p': 0.95,
+                 'sampling_mode.min_p': 0.05, 'sampling_mode.repetition_penalty': 1.05,
+                 'sampling_mode.seed': 0, 'sampling_mode.seed/control': 'randomize',
+                 'sampling_mode.presence_penalty': 0.0,
+                 'thinking': False, 'use_default_template': True, 'mtp': 'auto'},
+                {'image': (photo, 0), 'system_prompt': (system, 0)})
+    g.add('PreviewAny', None, {}, {'source': (gen, 0)})
+    return g
+
+
 WORKFLOWS = {
     'Flux1.D 생성': lambda: flux('generate'),
     'Flux1.D 편집': lambda: flux('edit'),
@@ -336,6 +398,8 @@ WORKFLOWS = {
     'Qwen2.1 참조': lambda: qwen('reference'),
     'MiniMax H3 생성': lambda: h3('generate'),
     'MiniMax H3 참조': lambda: h3('reference'),
+    '업스케일': upscale,
+    '이미지 묘사': describe,
 }
 
 if __name__ == '__main__':

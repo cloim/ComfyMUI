@@ -50,7 +50,7 @@ PowerShell 예: `$env:COMFY_URL='http://127.0.0.1:8188'; npm start`
 
 #### 기본 워크플로
 
-ComfyUI에는 아래 11개 워크플로를 저장해 두었습니다. 모두 서브그래프 없는 평평한 그래프라 ComfyUI 편집기에서도 그대로 열고 고칠 수 있습니다. 샘플링 설정은 각 모델의 공식 템플릿을 따릅니다. `scripts/build-workflows.py`로 다시 만들 수 있습니다(`python scripts/build-workflows.py <object_info.json> <출력 폴더>`).
+ComfyUI에는 아래 13개 워크플로를 저장해 두었습니다. 모두 서브그래프 없는 평평한 그래프라 ComfyUI 편집기에서도 그대로 열고 고칠 수 있습니다. 샘플링 설정은 각 모델의 공식 템플릿을 따릅니다. `scripts/build-workflows.py`로 다시 만들 수 있습니다(`python scripts/build-workflows.py <object_info.json> <출력 폴더>`).
 
 | 워크플로 | 방식 | 모델 |
 | --- | --- | --- |
@@ -65,8 +65,10 @@ ComfyUI에는 아래 11개 워크플로를 저장해 두었습니다. 모두 서
 | Qwen2.1 참조 | 참조 사진 2장으로 새로 생성 | Qwen Image 2.1 Turbo |
 | MiniMax H3 생성 | 글로 영상 생성 | MiniMax H3 fl2va |
 | MiniMax H3 참조 | 참조 사진 2장으로 영상 생성 | MiniMax H3 ref2va |
+| 업스케일 | 업스케일 모델로 배율 확대, `디테일 보정` 토글 시 Krea2 타일 리파인 | ClearRealityV1 + Krea2 Turbo |
+| 이미지 묘사 | 첨부 이미지를 분석해 생성용 영어 프롬프트 추출 (`추가 요청` 선택 입력) | Qwen3-VL 4B (`ComfyMUIGPUTextGenerate`) |
 
-Flux와 Krea2의 생성·편집은 `LoRA 사용`을 켜면 워크플로의 LoRA가 실행되고, 앱에서 추가한 LoRA도 그 뒤에 이어 붙습니다. 이름을 붙인 Primitive 값(`LoRA 사용`, `변경 강도`, `길이(초)`)과 실행되는 LoRA의 파일과 강도는 처음부터 입력 영역에 표시합니다.
+Flux와 Krea2의 생성·편집은 `LoRA 사용`을 켜면 워크플로의 LoRA가 실행되고, 앱에서 추가한 LoRA도 그 뒤에 이어 붙습니다. 업스케일은 기본적으로 업스케일 모델과 `배율`만으로 빠르게 확대하며, `디테일 보정`을 켜면 Krea2 Turbo와 UltimateSDUpscale로 타일 디테일을 보정합니다. 이미지 묘사는 이미지를 첨부해 실행하면 `PreviewAny` 텍스트 결과를 미리보기 영역에 표시하고 한 번에 복사할 수 있습니다. 이름을 붙인 Primitive 값(`LoRA 사용`, `변경 강도`, `길이(초)`, `배율`, `디테일 보정`, `보정 강도`), 업스케일 모델, 이미지 묘사의 `추가 요청`과 실행되는 LoRA의 파일과 강도는 처음부터 입력 영역에 표시합니다.
 
 프롬프트 작성기는 워크플로 구조를 보고 쓰는 방식을 고릅니다. 결과가 입력 사진에서 출발하고 인코더가 사진을 보면 편집 지시문을, 빈 캔버스에서 출발하면 참조 프롬프트를, 인코더가 사진을 보지 않고 사진을 다시 그리면 사진을 묘사한 프롬프트를 씁니다. 영상 참조 워크플로는 사진을 `<Picture 1>`로 가리킵니다.
 
