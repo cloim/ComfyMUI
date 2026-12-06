@@ -176,6 +176,139 @@ DESCRIBE_SYSTEM = (
     'camera/lens style. If the user provides an additional instruction (in Korean or English), '
     'follow it. Output only the final prompt text with no preamble, headings, quotes, or markdown.'
 )
+SWAP_SYSTEM = (
+    'You are an expert prompt writer for a multi-image editing model (Qwen Image 2.1) that receives '
+    'image 1 (attached here, the original photo) and image 2 (the replacement person, not attached). '
+    'Write one concise paragraph of direct English editing instructions (75 to 120 words) to replace '
+    'the target person in image 1 with the person from image 2. '
+    'Follow the user request (in Korean or English; if empty, replace the main or leftmost person in image 1). '
+    'First, emphasize preserving the EXACT facial identity, eye shape, nose, lips, cheek fullness, jawline, '
+    'and hairstyle of the person from image 2 so the replaced person is unmistakably the same person. '
+    'Unless the user explicitly asks to change clothing, instruct to replace ONLY the head, face, and hair '
+    'from image 2, and explicitly name and KEEP the target person\'s exact clothing, accessories, posture, '
+    'and any physical contact (such as another person\'s hand or arm) from image 1; explicitly say NOT to '
+    'copy the outfit or bright daylight lighting from image 2. '
+    'CRITICAL: Do NOT write generic phrases like "match image 1\'s lighting". Instead, visually inspect '
+    'image 1 and describe in concrete visual words the exact light source, color cast, highlights, shadow '
+    'depth, and sharpness actually visible in image 1 (mention grain only if image 1 is visibly noisy), '
+    'and apply those exact lighting qualities to the replaced face and hair. '
+    'Keep every other person and the entire background of image 1 completely unchanged. '
+    'Output only the final English instruction with no preamble, headings, quotes, or markdown.'
+)
+FULL_SWAP_HEADER = (
+    'You are a prompt writer for Qwen Image 2.1 multi-image editing. The attached side-by-side preview shows '
+    'image 1 on the LEFT (the base photo to edit) and image 2 on the RIGHT (the reference photo). '
+    'Write ONE concise, direct English editing prompt (90 to 145 words) that edits image 1 strictly '
+    'according to the element-by-element rules below. Follow any extra user request (in Korean or English) '
+    'as an override if provided.\n\n'
+    'Element rules (STRICTLY obey every REPLACE vs KEEP rule):'
+)
+FULL_SWAP_RULES = [
+    (
+        '얼굴 교체',
+        True,
+        '- FACE IDENTITY [REPLACE from image 2 RIGHT]: Completely replace the person\'s facial identity '
+        '(exact bone structure, eye shape, nose, lip shape, cheek contours, jawline, skin tone) in image 1 '
+        'with the exact person from image 2 (RIGHT) so ZERO of image 1\'s original facial identity remains; '
+        'concretely describe image 2\'s observed face shape and facial features.',
+        '- FACE IDENTITY [KEEP image 1 LEFT]: Preserve the exact facial identity, facial features, and skin '
+        'tone of the person in image 1 (LEFT) completely unchanged; NEVER copy image 2\'s face.',
+    ),
+    (
+        '헤어 교체',
+        True,
+        '- HAIR [REPLACE from image 2 RIGHT]: Replace the hairstyle, hair length, parting, bangs, texture, '
+        'and hair color in image 1 with image 2\'s (RIGHT) exact hair; concretely describe image 2\'s observed hairstyle.',
+        '- HAIR [KEEP image 1 LEFT]: Keep the exact hairstyle, hair length, texture, and hair color from '
+        'image 1 (LEFT) completely unchanged; NEVER copy image 2\'s hair.',
+    ),
+    (
+        '체형 교체',
+        False,
+        '- BODY BUILD [REPLACE from image 2 RIGHT]: Reshape the person\'s body build and proportions in '
+        'image 1 to match image 2\'s (RIGHT) physique; concretely describe image 2\'s observed proportions '
+        '(e.g. fuller/curvier or slimmer build, shoulder width, chest/torso fullness, waist, arm and thigh '
+        'thickness) and naturally refit clothing onto the new silhouette.',
+        '- BODY BUILD [KEEP image 1 LEFT]: Keep the exact body build, proportions, and silhouette of the '
+        'person in image 1 (LEFT) completely unchanged.',
+    ),
+    (
+        '표정 교체',
+        False,
+        '- EXPRESSION [REPLACE from image 2 RIGHT]: Copy image 2\'s (RIGHT) exact facial expression '
+        '(mouth/lips openness, smile/neutral/serious/playful mood, eye gaze direction and openness, eyebrow '
+        'position) onto the person; concretely describe image 2\'s observed expression and NEVER copy image 1\'s expression.',
+        '- EXPRESSION [KEEP image 1 LEFT]: CRITICAL—preserve image 1\'s (LEFT) exact facial expression, '
+        'NOT image 2\'s. Visually inspect image 1 (LEFT) and concretely describe image 1\'s exact expression '
+        '(mouth/lips openness, smile/neutral/serious/playful mood, eye gaze direction and openness, eyebrow '
+        'expression, head tilt), and explicitly command the person to make image 1\'s exact expression. '
+        'NEVER copy or mention image 2\'s (RIGHT) expression.',
+    ),
+    (
+        '포즈 교체',
+        False,
+        '- POSE [REPLACE from image 2 RIGHT]: Change the person\'s body posture, torso angle, head tilt, '
+        'shoulder/arm/hand/leg placement, and pose framing to match image 2\'s (RIGHT) exact pose; '
+        'concretely describe image 2\'s observed pose.',
+        '- POSE [KEEP image 1 LEFT]: Keep image 1\'s (LEFT) exact body posture, limb/hand placement, '
+        'camera angle, and framing completely unchanged.',
+    ),
+    (
+        '의상 교체',
+        False,
+        '- OUTFIT [REPLACE from image 2 RIGHT]: Replace the clothing and accessories in image 1 with '
+        'image 2\'s (RIGHT) exact outfit; concretely describe image 2\'s observed garments, colors, fabrics, '
+        'neckline, sleeves, and fit, naturally adapted to the target body and pose.',
+        '- OUTFIT [KEEP image 1 LEFT]: Name image 1\'s (LEFT) exact outfit and keep every garment, color, '
+        'and accessory from image 1 unchanged (naturally fitted to the target body/pose); NEVER mention or '
+        'copy image 2\'s clothing.',
+    ),
+    (
+        '배경·조명 교체',
+        False,
+        '- BACKGROUND & LIGHTING [REPLACE from image 2 RIGHT]: Replace the entire background, setting, '
+        'light direction, color temperature, and atmosphere with image 2\'s (RIGHT) exact environment and '
+        'lighting; concretely describe image 2\'s observed background and lighting and harmonize the person '
+        'naturally into it with clean natural skin texture.',
+        '- BACKGROUND & LIGHTING [KEEP image 1 LEFT]: Keep image 1\'s (LEFT) exact background, setting, '
+        'lighting direction, color tone, and clean natural skin texture completely unchanged; concretely '
+        'describe image 1\'s observed lighting and background and NEVER mention image 2\'s background or lighting.',
+    ),
+]
+FULL_SWAP_FOOTER = (
+    'Combine all rules above into ONE cohesive, natural English editing instruction (no bullet list, no '
+    'labels like "LEFT/RIGHT" or "KEEP/REPLACE" in the output—refer only to "image 1" and "image 2"). '
+    'Clearly command every REPLACE item with concrete visual details from image 2, and firmly lock every '
+    'KEEP item with concrete visual details from image 1. Output only the final English prompt with no '
+    'preamble, headings, quotes, or markdown.'
+)
+SWAP_REFINE_SYSTEM = (
+    'You are writing a concise photorealistic caption (60 to 90 words, one paragraph of natural English) '
+    'for a very gentle lighting-harmonization pass. Accurately describe the people, their exact clothing, '
+    'poses, setting, and background in the attached photo while preserving every facial feature, skin '
+    'smoothness, and identity faithfully. Emphasize unified natural lighting direction, consistent color '
+    'temperature, clean crisp photographic sharpness, and natural shadows without adding freckles, '
+    'blemishes, aging, or artificial noise. '
+    'Output only the final caption with no preamble, headings, quotes, or markdown.'
+)
+POSE_OUTFIT_SYSTEM = (
+    'You are an expert prompt writer for a photorealistic text-to-image model (Krea 2) with a character LoRA. '
+    'Inspect the attached reference photo and write ONE rich, concrete paragraph of natural English prose '
+    '(80 to 130 words) that transfers ONLY the pose, camera angle/framing, outfit, lighting, and setting '
+    'to a different person supplied by the LoRA. '
+    'CRITICAL: Do NOT describe the reference person\'s facial features, eye shape, nose, mouth shape, '
+    'hairstyle, hair color, skin tone, age, or ethnicity—refer to them simply as "a woman" or "the subject" '
+    'so the character LoRA completely determines the face, hair, and identity. '
+    'Describe in vivid detail: (1) exact body posture, torso lean, shoulder/arm/hand placement, head tilt, '
+    'gaze direction, and natural expression mood; (2) exact clothing items, colors, fabrics, textures, '
+    'neckline, sleeves, fit, layering, and accessories; (3) exact camera framing, angle, lens perspective, '
+    'lighting direction, color temperature, and background setting. '
+    'If the user provides an additional instruction (in Korean or English, such as a new background, mood, '
+    'or styling tweak), follow it and override the reference photo\'s corresponding detail. '
+    'Output only the final English prompt with no preamble, headings, quotes, or markdown.'
+)
+AUTO_DIM_W = 'min(2048, max(512, round(sqrt(1048576 * a / b) / 16) * 16))'
+AUTO_DIM_H = 'min(2048, max(512, round(sqrt(1048576 * b / a) / 16) * 16))'
 SIZE = {'width': 896, 'height': 1152}
 PHOTO = 'example.png'
 SEED = {'seed/control': 'randomize'}
@@ -386,6 +519,198 @@ def describe():
     return g
 
 
+def _person_swap(system_prompt, prefix):
+    """Two-stage person replacement: Qwen 2.1 identity swap with auto relighting prompt,
+    followed by an optional ultra-low-denoise Krea 2 pass to unify lighting, skin texture, and grain."""
+    g = Graph()
+    original = g.add('LoadImage', '원본 이미지', {'image': PHOTO})
+    person = g.add('LoadImage', '교체할 인물', {'image': PHOTO})
+
+    # Stage 0: Inspect the original photo and turn a short user request into a relighting-aware prompt.
+    swap_sys = g.add('PrimitiveString', None, {'value': system_prompt})
+    swap_prompt = g.add('ComfyMUIGPUTextGenerate', '교체 요청',
+                        {'clip_name': KREA_CLIP, 'type': 'krea2', 'prompt': '', 'max_length': 320,
+                         'sampling_mode': 'on', 'sampling_mode.temperature': 0.3,
+                         'sampling_mode.top_k': 64, 'sampling_mode.top_p': 0.95,
+                         'sampling_mode.min_p': 0.05, 'sampling_mode.repetition_penalty': 1.05,
+                         'sampling_mode.seed': 0, 'sampling_mode.seed/control': 'randomize',
+                         'sampling_mode.presence_penalty': 0.0,
+                         'thinking': False, 'use_default_template': True, 'mtp': 'auto'},
+                        {'image': (original, 0), 'system_prompt': (swap_sys, 0)})
+
+    # Stage 1: Qwen 2.1 multi-image edit, keeping the original image's aspect ratio at ~1 MP.
+    qwen_unet = g.add('UNETLoader', None, {'unet_name': QWEN})
+    qwen_model = g.add('QwenImage21Cache', None, {'device': 'auto', 'dtype': 'default'},
+                       {'model': (qwen_unet, 0)})
+    qwen_clip = g.add('CLIPLoader', None, {'clip_name': QWEN_CLIP, 'type': 'qwen_image'})
+    qwen_vae = g.add('VAELoader', None, {'vae_name': QWEN_VAE})
+    empty_neg = g.add('PrimitiveString', None, {'value': ''})
+    cond = g.add('TextEncodeQwenImage21', None, {'prompt': '', 'negative_prompt': '', 'resolution': 1024},
+                 {'clip': (qwen_clip, 0), 'vae': (qwen_vae, 0),
+                  'prompt': (swap_prompt, 0), 'negative_prompt': (empty_neg, 0),
+                  'images.image_1': (original, 0), 'images.image_2': (person, 0)})
+    guider = g.add('CFGGuider', None, {'cfg': 1},
+                   {'model': (qwen_model, 0), 'positive': (cond, 0), 'negative': (cond, 1)})
+    sampler = g.add('KSamplerSelect', None, {'sampler_name': 'euler'})
+    sigmas = g.add('ManualSigmas', None, {'sigmas': QWEN_SIGMAS})
+    noise = g.add('RandomNoise', None, {'noise_seed/control': 'randomize'})
+    sampled = g.add('SamplerCustomAdvanced', None, {},
+                    {'noise': (noise, 0), 'guider': (guider, 0), 'sampler': (sampler, 0),
+                     'sigmas': (sigmas, 0), 'latent_image': (cond, 2)})
+    swapped = g.add('VAEDecode', None, {}, {'samples': (sampled, 0), 'vae': (qwen_vae, 0)})
+
+    # Stage 2: Optional Krea 2 lighting harmonization pass (OFF by default to preserve Stage 1's
+    # exact facial identity and sharp image quality; when enabled, 24 steps ensures >=4 clean Euler
+    # steps at denoise 0.18 without 1-step residual grain artifacts).
+    refine_on = g.add('PrimitiveBoolean', '톤·조명 보정', {'value': False})
+    strength = g.add('PrimitiveFloat', '보정 강도', {'value': 0.18})
+    refine_sys = g.add('PrimitiveString', None, {'value': SWAP_REFINE_SYSTEM})
+    refine_req = g.add('PrimitiveString', None,
+                       {'value': 'Describe this photograph for clean, subtle lighting harmonization without adding blemishes or noise.'})
+    refine_caption = g.add('ComfyMUIGPUTextGenerate', None,
+                           {'clip_name': KREA_CLIP, 'type': 'krea2', 'prompt': '', 'max_length': 260,
+                            'sampling_mode': 'on', 'sampling_mode.temperature': 0.3,
+                            'sampling_mode.top_k': 64, 'sampling_mode.top_p': 0.95,
+                            'sampling_mode.min_p': 0.05, 'sampling_mode.repetition_penalty': 1.05,
+                            'sampling_mode.seed': 0, 'sampling_mode.seed/control': 'randomize',
+                            'sampling_mode.presence_penalty': 0.0,
+                            'thinking': False, 'use_default_template': True, 'mtp': 'auto'},
+                           {'image': (swapped, 0), 'prompt': (refine_req, 0),
+                            'system_prompt': (refine_sys, 0)})
+    krea_unet = g.add('UNETLoader', None, {'unet_name': KREA})
+    krea_clip = g.add('CLIPLoader', None, {'clip_name': KREA_CLIP, 'type': 'krea2'})
+    krea_vae = g.add('VAELoader', None, {'vae_name': KREA_VAE})
+    krea_pos = g.add('CLIPTextEncode', None, {'text': ''},
+                     {'clip': (krea_clip, 0), 'text': (refine_caption, 0)})
+    krea_neg = g.add('ConditioningZeroOut', None, {}, {'conditioning': (krea_pos, 0)})
+    krea_latent = g.add('VAEEncode', None, {}, {'pixels': (swapped, 0), 'vae': (krea_vae, 0)})
+    refine_seed = g.add('PrimitiveInt', None, {'value': 42})
+    refined_latent = g.add('KSampler', None,
+                           {'seed': 42, 'seed/control': 'fixed', 'steps': 24, 'cfg': 1,
+                            'sampler_name': 'euler', 'scheduler': 'simple', 'denoise': 0.18},
+                           {'model': (krea_unet, 0), 'positive': (krea_pos, 0),
+                            'negative': (krea_neg, 0), 'latent_image': (krea_latent, 0),
+                            'seed': (refine_seed, 0), 'denoise': (strength, 0)})
+    refined = g.add('VAEDecode', None, {}, {'samples': (refined_latent, 0), 'vae': (krea_vae, 0)})
+    out = g.add('ComfySwitchNode', None, {'switch': False},
+                {'on_false': (swapped, 0), 'on_true': (refined, 0), 'switch': (refine_on, 0)})
+    save_image(g, out, prefix)
+    return g
+
+
+def person_swap():
+    return _person_swap(SWAP_SYSTEM, 'Swap/person_swap')
+
+
+def _rule_switch(g, title, default, on_text, off_text):
+    """Named boolean toggle selecting a REPLACE vs KEEP rule line for the VLM system prompt."""
+    toggle = g.add('PrimitiveBoolean', title, {'value': default})
+    on_node = g.add('PrimitiveString', None, {'value': on_text})
+    off_node = g.add('PrimitiveString', None, {'value': off_text})
+    return g.add('ComfySwitchNode', None, {'switch': default},
+                 {'on_false': (off_node, 0), 'on_true': (on_node, 0), 'switch': (toggle, 0)})
+
+
+def _concat_strings(g, nodes, delimiter='\n'):
+    """Chains StringConcatenate with both string inputs linked so none appear as UI text fields."""
+    acc = nodes[0]
+    for nxt in nodes[1:]:
+        acc = g.add('StringConcatenate', None, {'delimiter': delimiter},
+                    {'string_a': (acc, 0), 'string_b': (nxt, 0)})
+    return acc
+
+
+def full_person_swap():
+    """Pure Qwen 2.1 selective person swap: per-element toggles (face, hair, body, expression,
+    pose, outfit, background/lighting) dynamically assemble VLM REPLACE/KEEP rules."""
+    g = Graph()
+    original = g.add('LoadImage', '원본 이미지', {'image': PHOTO})
+    person = g.add('LoadImage', '참조 이미지', {'image': PHOTO})
+    preview = g.add('ImageStitch', None,
+                    {'direction': 'right', 'match_image_size': True,
+                     'spacing_width': 16, 'spacing_color': 'white'},
+                    {'image1': (original, 0), 'image2': (person, 0)})
+    header = g.add('PrimitiveString', None, {'value': FULL_SWAP_HEADER})
+    rules = [_rule_switch(g, title, default, on_text, off_text)
+             for title, default, on_text, off_text in FULL_SWAP_RULES]
+    footer = g.add('PrimitiveString', None, {'value': FULL_SWAP_FOOTER})
+    swap_sys = _concat_strings(g, [header, *rules, footer], delimiter='\n')
+    swap_prompt = g.add('ComfyMUIGPUTextGenerate', '교체 요청',
+                        {'clip_name': KREA_CLIP, 'type': 'krea2', 'prompt': '', 'max_length': 360,
+                         'sampling_mode': 'on', 'sampling_mode.temperature': 0.3,
+                         'sampling_mode.top_k': 64, 'sampling_mode.top_p': 0.95,
+                         'sampling_mode.min_p': 0.05, 'sampling_mode.repetition_penalty': 1.05,
+                         'sampling_mode.seed': 0, 'sampling_mode.seed/control': 'randomize',
+                         'sampling_mode.presence_penalty': 0.0,
+                         'thinking': False, 'use_default_template': True, 'mtp': 'auto'},
+                        {'image': (preview, 0), 'system_prompt': (swap_sys, 0)})
+
+    qwen_unet = g.add('UNETLoader', None, {'unet_name': QWEN})
+    qwen_model = g.add('QwenImage21Cache', None, {'device': 'auto', 'dtype': 'default'},
+                       {'model': (qwen_unet, 0)})
+    qwen_clip = g.add('CLIPLoader', None, {'clip_name': QWEN_CLIP, 'type': 'qwen_image'})
+    qwen_vae = g.add('VAELoader', None, {'vae_name': QWEN_VAE})
+    empty_neg = g.add('PrimitiveString', None, {'value': ''})
+    cond = g.add('TextEncodeQwenImage21', None, {'prompt': '', 'negative_prompt': '', 'resolution': 1024},
+                 {'clip': (qwen_clip, 0), 'vae': (qwen_vae, 0),
+                  'prompt': (swap_prompt, 0), 'negative_prompt': (empty_neg, 0),
+                  'images.image_1': (original, 0), 'images.image_2': (person, 0)})
+    guider = g.add('CFGGuider', None, {'cfg': 1},
+                   {'model': (qwen_model, 0), 'positive': (cond, 0), 'negative': (cond, 1)})
+    sampler = g.add('KSamplerSelect', None, {'sampler_name': 'euler'})
+    sigmas = g.add('ManualSigmas', None, {'sigmas': QWEN_SIGMAS})
+    noise = g.add('RandomNoise', None, {'noise_seed/control': 'randomize'})
+    sampled = g.add('SamplerCustomAdvanced', None, {},
+                    {'noise': (noise, 0), 'guider': (guider, 0), 'sampler': (sampler, 0),
+                     'sigmas': (sigmas, 0), 'latent_image': (cond, 2)})
+    swapped = g.add('VAEDecode', None, {}, {'samples': (sampled, 0), 'vae': (qwen_vae, 0)})
+    save_image(g, swapped, 'Swap/full_person_swap')
+    return g
+
+
+def pose_outfit_lora():
+    """Extracts pose, framing, outfit, and lighting from a reference image via VLM (stripping
+    the reference person's identity) and generates a new image with a Krea 2 character LoRA."""
+    g = Graph()
+    photo = g.add('LoadImage', '포즈·의상 참조 이미지', {'image': PHOTO})
+    trigger = g.add('PrimitiveString', 'LoRA 트리거 단어', {'value': 'omz'})
+    system = g.add('PrimitiveString', None, {'value': POSE_OUTFIT_SYSTEM})
+    vlm = g.add('ComfyMUIGPUTextGenerate', '추가 요청',
+                {'clip_name': KREA_CLIP, 'type': 'krea2', 'prompt': '', 'max_length': 360,
+                 'sampling_mode': 'on', 'sampling_mode.temperature': 0.35,
+                 'sampling_mode.top_k': 64, 'sampling_mode.top_p': 0.95,
+                 'sampling_mode.min_p': 0.05, 'sampling_mode.repetition_penalty': 1.05,
+                 'sampling_mode.seed': 0, 'sampling_mode.seed/control': 'randomize',
+                 'sampling_mode.presence_penalty': 0.0,
+                 'thinking': False, 'use_default_template': True, 'mtp': 'auto'},
+                {'image': (photo, 0), 'system_prompt': (system, 0)})
+    combined = g.add('StringConcatenate', None, {'string_a': '', 'string_b': '', 'delimiter': ', '},
+                     {'string_a': (trigger, 0), 'string_b': (vlm, 0)})
+
+    unet = g.add('UNETLoader', None, {'unet_name': KREA})
+    model = g.add('LoraLoaderModelOnly', '인물 LoRA',
+                  {'lora_name': KREA_LORA, 'strength_model': 0.8}, {'model': (unet, 0)})
+    clip = g.add('CLIPLoader', None, {'clip_name': KREA_CLIP, 'type': 'krea2'})
+    vae = g.add('VAELoader', None, {'vae_name': KREA_VAE})
+    pos = g.add('CLIPTextEncode', None, {'text': ''}, {'clip': (clip, 0), 'text': (combined, 0)})
+    neg = g.add('ConditioningZeroOut', None, {}, {'conditioning': (pos, 0)})
+
+    dims = g.add('GetImageSize', None, {}, {'image': (photo, 0)})
+    width = g.add('ComfyMathExpression', None, {'expression': AUTO_DIM_W},
+                  {'values.a': (dims, 0), 'values.b': (dims, 1)})
+    height = g.add('ComfyMathExpression', None, {'expression': AUTO_DIM_H},
+                   {'values.a': (dims, 0), 'values.b': (dims, 1)})
+    latent = g.add('EmptyLatentImage', None, SIZE, {'width': (width, 1), 'height': (height, 1)})
+    sampled = g.add('KSampler', None,
+                    {**SEED, 'steps': 8, 'cfg': 1, 'sampler_name': 'euler',
+                     'scheduler': 'simple', 'denoise': 1},
+                    {'model': (model, 0), 'positive': (pos, 0), 'negative': (neg, 0),
+                     'latent_image': (latent, 0)})
+    image = g.add('VAEDecode', None, {}, {'samples': (sampled, 0), 'vae': (vae, 0)})
+    save_image(g, image, 'Krea2/pose_outfit_lora')
+    return g
+
+
 WORKFLOWS = {
     'Flux1.D 생성': lambda: flux('generate'),
     'Flux1.D 편집': lambda: flux('edit'),
@@ -400,6 +725,9 @@ WORKFLOWS = {
     'MiniMax H3 참조': lambda: h3('reference'),
     '업스케일': upscale,
     '이미지 묘사': describe,
+    '인물 교체': person_swap,
+    '인물 전체 교체': full_person_swap,
+    'Krea2 포즈·의상 LoRA': pose_outfit_lora,
 }
 
 if __name__ == '__main__':
