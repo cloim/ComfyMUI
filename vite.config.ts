@@ -7,6 +7,7 @@ import { resolve } from 'node:path';
 import { openStateDb } from './state-db.mjs';
 import { stateApi, sameStateOrigin, stateApiMiddleware, SHARED_API_PATH } from './state-api.mjs';
 import { objectInfoMiddleware } from './object-info.mjs';
+import { imageUrlImportMiddleware } from './image-url-import.mjs';
 // With STATE_URL the dev server uses the shared state server (see server.mjs) instead of
 // its own database, so it shows the same state and history as the Docker app.
 const stateUrl = process.env.STATE_URL?.replace(/\/+$/, '') || '';
@@ -18,6 +19,7 @@ export default defineConfig({
       name: 'dev-thumbnail-proxy',
       configureServer(server) {
         const upstream = process.env.COMFY_URL || 'http://127.0.0.1:8188';
+        server.middlewares.use(imageUrlImportMiddleware({ sameOrigin: sameStateOrigin }));
         if (stateUrl) {
           server.middlewares.use(objectInfoMiddleware(upstream, { prewarm: true }));
           return;

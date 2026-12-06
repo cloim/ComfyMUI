@@ -95,6 +95,13 @@ describe('prompt helper instructions', () => {
     expect(assistInstruction({ mode: 'reference', idea: '이 옷을 입은 사람' })).toContain(
       'reference for a new image',
     );
+    const multiRef = assistInstruction({
+      mode: 'reference',
+      idea: '이미지1의 인물을 이미지2의 인물로 변경',
+      referenceCount: 2,
+    });
+    expect(multiRef).toContain('2 reference images');
+    expect(multiRef).toContain('"image 1" and "image 2"');
     expect(assistInstruction({ mode: 'remake', idea: '밤으로' })).toContain(
       'Requested change: 밤으로',
     );
@@ -235,10 +242,14 @@ describe('running the prompt helper', () => {
     );
     const controller = new AbortController();
     const submittedIds: string[] = [];
-    const pending = runAssist('/comfy', {}, {
-      signal: controller.signal,
-      onSubmitted: (id) => submittedIds.push(id),
-    }).catch((e) => e.name);
+    const pending = runAssist(
+      '/comfy',
+      {},
+      {
+        signal: controller.signal,
+        onSubmitted: (id) => submittedIds.push(id),
+      },
+    ).catch((e) => e.name);
     await vi.advanceTimersByTimeAsync(100);
     expect(submittedIds).toHaveLength(1);
     controller.abort();

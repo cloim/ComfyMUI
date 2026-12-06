@@ -18,6 +18,7 @@ import {
   notInstalled,
   promptContext,
   referenceAnchor,
+  referenceLoadIds,
   reorderFields,
   rerunValues,
   runOverrides,
@@ -1038,6 +1039,93 @@ describe('input names', () => {
     expect(referenceAnchor(qwenEdit)).toBeUndefined();
   });
 
+  it('drops hidden secondary reference images and compacts slots contiguously', () => {
+    const twoRefQwen = {
+      '5': { class_type: 'LoadImage', inputs: { image: 'couple.jpg' } },
+      '6': { class_type: 'LoadImage', inputs: { image: 'dog.jpg' } },
+      '7': {
+        class_type: 'TextEncodeQwenImage21',
+        inputs: {
+          resolution: 1024,
+          'images.image_1': ['5', 0],
+          'images.image_2': ['6', 0],
+        },
+      },
+    };
+    expect(referenceLoadIds(twoRefQwen)).toEqual(['5', '6']);
+
+    // Hiding 6#image removes dog.jpg and maps the added image directly to images.image_2.
+    const compacted = addImages(twoRefQwen, ['woman.png'], ['5#image', '7#prompt']);
+    expect(compacted['6']).toBeUndefined();
+    expect(compacted['7'].inputs['images.image_1']).toEqual(['5', 0]);
+    expect(compacted['7'].inputs['images.image_2']).toEqual(['cm-image-1', 0]);
+    expect(compacted['7'].inputs['images.image_3']).toBeUndefined();
+    expect(compacted['cm-image-1']).toMatchObject({
+      inputs: { image: 'woman.png' },
+      _meta: { title: '참조 이미지 2' },
+    });
+
+    // Hiding 6#image with no extra images still disconnects dog.jpg.
+    const singleOnly = addImages(twoRefQwen, [], ['5#image', '7#prompt']);
+    expect(singleOnly['6']).toBeUndefined();
+    expect(singleOnly['7'].inputs['images.image_1']).toEqual(['5', 0]);
+    expect(singleOnly['7'].inputs['images.image_2']).toBeUndefined();
+
+    // When both are visible, the added image becomes slot 3 with title '참조 이미지 3'.
+    const threeRefs = addImages(twoRefQwen, ['woman.png'], ['5#image', '6#image', '7#prompt']);
+    expect(threeRefs['7'].inputs['images.image_1']).toEqual(['5', 0]);
+    expect(threeRefs['7'].inputs['images.image_2']).toEqual(['6', 0]);
+    expect(threeRefs['7'].inputs['images.image_3']).toEqual(['cm-image-1', 0]);
+    expect(threeRefs['cm-image-1']._meta?.title).toBe('참조 이미지 3');
+
+    // Flux ImageStitch also drops a hidden second reference image cleanly.
+    const twoRefStitch = {
+      '8': { class_type: 'LoadImage', inputs: { image: 'a.png' } },
+      '9': { class_type: 'LoadImage', inputs: { image: 'dog.jpg' } },
+      '10': { class_type: 'ImageStitch', inputs: { image1: ['8', 0], image2: ['9', 0] } },
+    };
+    expect(referenceLoadIds(twoRefStitch)).toEqual(['8', '9']);
+    const stitchSingle = addImages(twoRefStitch, [], ['8#image']);
+    expect(stitchSingle['9']).toBeUndefined();
+    expect(stitchSingle['10'].inputs.image1).toEqual(['8', 0]);
+    expect(stitchSingle['10'].inputs.image2).toBeUndefined();
+    const stitchReplaced = addImages(twoRefStitch, ['b.png'], ['8#image']);
+    expect(stitchReplaced['9']).toBeUndefined();
+    expect(stitchReplaced['10'].inputs.image1).toEqual(['8', 0]);
+    expect(stitchReplaced['10'].inputs.image2).toEqual(['cm-image-1', 0]);
+
+    // MiniMax H3 uses 0-based ref_images.ref_image_N slots.
+    const twoRefH3 = {
+      '8': { class_type: 'LoadImage', inputs: { image: 'a.png' } },
+      '9': { class_type: 'LoadImage', inputs: { image: 'dog.jpg' } },
+      '10': {
+        class_type: 'MiniMaxH3ReferenceToVideo',
+        inputs: { 'ref_images.ref_image_0': ['8', 0], 'ref_images.ref_image_1': ['9', 0] },
+      },
+    };
+    const h3Compacted = addImages(twoRefH3, ['b.png'], ['8#image']);
+    expect(h3Compacted['9']).toBeUndefined();
+    expect(h3Compacted['10'].inputs['ref_images.ref_image_0']).toEqual(['8', 0]);
+    expect(h3Compacted['10'].inputs['ref_images.ref_image_1']).toEqual(['cm-image-1', 0]);
+    expect(h3Compacted['10'].inputs['ref_images.ref_image_2']).toBeUndefined();
+
+    // A helper ImageStitch placed earlier in the graph must not hijack TextEncodeQwenImage21.
+    const qwenWithHelperStitch = {
+      '1': { class_type: 'LoadImage', inputs: { image: 'orig.jpg' } },
+      '2': { class_type: 'LoadImage', inputs: { image: 'person.png' } },
+      '3': { class_type: 'ImageStitch', inputs: { image1: ['1', 0], image2: ['2', 0] } },
+      '10': {
+        class_type: 'TextEncodeQwenImage21',
+        inputs: { resolution: 1024, 'images.image_1': ['1', 0], 'images.image_2': ['2', 0] },
+      },
+    };
+    expect(referenceAnchor(qwenWithHelperStitch)).toEqual({
+      targetId: '10',
+      loadId: '1',
+      mode: 'qwen',
+    });
+  });
+
   it('suggests, labels, filters, and records upscale models and detects UltimateSDUpscale remake mode', () => {
     const upscaleSource: WidgetSource = {
       id: '2#model_name',
@@ -1094,7 +1182,10 @@ describe('input names', () => {
     const refinedUpscale: CompiledWorkflow = {
       graph: {
         '1': { class_type: 'LoadImage', inputs: { image: 'a.png' } },
-        '2': { class_type: 'UNETLoader', inputs: { unet_name: 'Krea2/krea2_turbo_fp8.safetensors' } },
+        '2': {
+          class_type: 'UNETLoader',
+          inputs: { unet_name: 'Krea2/krea2_turbo_fp8.safetensors' },
+        },
         '3': {
           class_type: 'UltimateSDUpscaleNoUpscale',
           inputs: { upscaled_image: ['1', 0], model: ['2', 0] },

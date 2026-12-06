@@ -425,3 +425,110 @@ test('첨부된 입력 이미지를 눌러 모달로 크게 보고 썸네일 우
   await run(page).click();
   await expect(page.getByText('입력 이미지를 선택해 주세요')).toBeVisible();
 });
+
+test('다중 참조 워크플로에서 이미지 번호가 일치하고 숨긴 참조 이미지는 제외된다', async ({
+  page,
+}) => {
+  await workflow(page).selectOption({ label: 'Qwen Reference' });
+  await page.getByRole('button', { name: '프롬프트 직접 쓰기' }).click();
+
+  // Both reference images show their exact slot badges in order, and adding one puts it after #2 as #3.
+  await expect(page.getByText('이미지 1', { exact: true })).toBeVisible();
+  await expect(page.getByText('이미지 2', { exact: true })).toBeVisible();
+  const addRef = page.getByRole('button', { name: '참조 이미지 추가' });
+  const img2Top = (await page
+    .getByRole('button', { name: '참조 이미지 2 크게 보기' })
+    .boundingBox())!.y;
+  const addTop = (await addRef.boundingBox())!.y;
+  expect(addTop).toBeGreaterThan(img2Top);
+
+  await addRef.click();
+  await expect(page.getByText('이미지 3', { exact: true })).toBeVisible();
+  await expect(page.getByText('참조 이미지 3', { exact: true })).toBeVisible();
+  const { auditDom } = await loadUiAudit();
+  for (const width of [325, 390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    const audit = (await page.evaluate(auditDom)) as { findings: { severity: string }[] };
+    expect(audit.findings.filter(({ severity }) => severity === 'error')).toEqual([]);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: '참조 이미지 3 제거' }).click();
+
+  // Hiding 참조 이미지 2 removes dog.jpg from the graph; an added image becomes 이미지 2 (images.image_2).
+  await page.getByRole('button', { name: '입력 항목 편집' }).click();
+  const editor = page.getByRole('dialog', { name: '입력 항목 편집' });
+  await editor.getByRole('checkbox', { name: /참조 이미지 2/ }).uncheck();
+  await expect(editor.getByText(/꺼두면 참조에서 제외돼요/)).toBeVisible();
+  await editor.getByRole('button', { name: '완료' }).click();
+
+  await addRef.click();
+  await expect(page.getByText('이미지 1', { exact: true })).toBeVisible();
+  await expect(page.getByText('이미지 2', { exact: true })).toBeVisible();
+  await expect(page.getByText('이미지 3', { exact: true })).toHaveCount(0);
+  const png = Buffer.from(
+    '89504E470D0A1A0A0000000D49484452000000010000000108060000001F15C4890000000A49444154789C63000100000500010D0A2DB40000000049454E44AE426082',
+    'hex',
+  );
+  await page.getByLabel('참조 이미지 2 선택').setInputFiles({
+    name: 'person2.png',
+    mimeType: 'image/png',
+    buffer: png,
+  });
+  await expect(page.getByRole('button', { name: '참조 이미지 2 크게 보기' })).toBeVisible();
+
+  const submitted = page.waitForRequest(isPrompt);
+  await run(page).click();
+  const prompt = (await submitted).postDataJSON().prompt;
+  expect(prompt['3']).toBeUndefined();
+  expect(prompt['4'].inputs['images.image_1']).toEqual(['2', 0]);
+  expect(prompt['4'].inputs['images.image_2']).toEqual(['cm-image-1', 0]);
+  expect(prompt['4'].inputs['images.image_3']).toBeUndefined();
+  await expect(page.getByText('생성 완료', { exact: true })).toBeVisible({ timeout: 15000 });
+});
+
+test('핀터레스트 공유 링크로 참조 이미지를 추가하거나 교체할 수 있다', async ({ page }) => {
+  const png = Buffer.from(
+    '89504E470D0A1A0A0000000D49484452000000010000000108060000001F15C4890000000A49444154789C63000100000500010D0A2DB40000000049454E44AE426082',
+    'hex',
+  );
+  const requested: string[] = [];
+  await page.route('**/api/import-image-url', async (route) => {
+    const body = route.request().postDataJSON() as { url?: string };
+    requested.push(body?.url || '');
+    await route.fulfill({
+      status: 200,
+      contentType: 'image/png',
+      body: png,
+    });
+  });
+
+  await workflow(page).selectOption({ label: 'Qwen Reference' });
+  await page.getByRole('button', { name: '링크로 추가' }).click();
+  await page
+    .getByRole('textbox', { name: '참조 이미지 링크 주소' })
+    .fill('https://pin.it/demoPin1');
+  await page.getByRole('button', { name: '가져오기' }).click();
+
+  await expect(page.getByText('참조 이미지 3', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '참조 이미지 3 크게 보기' })).toBeVisible();
+  expect(requested).toEqual(['https://pin.it/demoPin1']);
+
+  await page.getByRole('button', { name: '참조 이미지 1 링크로 불러오기' }).click();
+  await page
+    .getByRole('textbox', { name: '참조 이미지 1 링크 주소' })
+    .fill('https://www.pinterest.com/pin/123456789/');
+  await page.getByRole('button', { name: '가져오기' }).click();
+  await expect(page.getByRole('textbox', { name: '참조 이미지 1 링크 주소' })).toHaveCount(0);
+  expect(requested).toEqual([
+    'https://pin.it/demoPin1',
+    'https://www.pinterest.com/pin/123456789/',
+  ]);
+
+  const { auditDom } = await loadUiAudit();
+  for (const width of [325, 390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    const audit = (await page.evaluate(auditDom)) as { findings: { severity: string }[] };
+    expect(audit.findings.filter(({ severity }) => severity === 'error')).toEqual([]);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+});

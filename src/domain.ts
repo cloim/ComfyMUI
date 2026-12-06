@@ -21,6 +21,8 @@ export type WorkflowRun = {
   values: Record<string, unknown>;
   seeds?: Record<string, number>;
   loras?: ExtraLora[];
+  images?: string[];
+  fields?: string[];
   intents?: Record<string, string>;
 };
 // The record of one generation, kept with its job and in saved images. Workflow runs fill

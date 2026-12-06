@@ -44,6 +44,7 @@ import {
   imageValue,
   loadWorkflow,
   promptContext,
+  referenceLoadIds,
   rerunValues,
   runOverrides,
   runSeeds,
@@ -649,7 +650,11 @@ function useStudioState() {
           const context = promptContext(
             {
               ...compiled,
-              graph: addImages(addLoras(compiled.graph, pending.loras), pending.images),
+              graph: addImages(
+                addLoras(compiled.graph, pending.loras),
+                pending.images,
+                pending.fields,
+              ),
             },
             values,
           );
@@ -662,6 +667,7 @@ function useStudioState() {
               idea: pending.intents[id] ?? '',
               video: context.video,
               reference: context.reference,
+              ...(context.referenceCount && { referenceCount: context.referenceCount }),
               ...(context.model && { model: context.model, loras: context.loras }),
             },
             context.photo ? imageRef(context.photo) : undefined,
@@ -735,13 +741,18 @@ function useStudioState() {
         );
         const { graph, sources } = compileWorkflow(workflowDoc, currentInfo, overrides);
         const seeds = runSeeds(sources, overrides);
+        const hasHiddenRef = referenceLoadIds(graph).some(
+          (loadId) => !pending.fields.includes(`${loadId}#image`),
+        );
         const settings = workflowSettings(
-          addImages(addLoras(graph, pending.loras), pending.images),
+          addImages(addLoras(graph, pending.loras), pending.images, pending.fields),
           pending.path,
           {
             values: Object.fromEntries(Object.entries(values).filter(([id]) => !(id in seeds))),
             seeds,
             ...(pending.loras.length > 0 && { loras: pending.loras }),
+            ...(pending.images.length > 0 && { images: pending.images }),
+            ...(hasHiddenRef && { fields: pending.fields }),
             ...(Object.keys(intents).length > 0 && { intents }),
           },
           prompt || '',
@@ -810,6 +821,7 @@ function useStudioState() {
                   ...pinned,
                   values: { ...run.values, ...seeds },
                   loras: run.loras || [],
+                  images: run.images || [],
                   // The prompts in the values were written from these requests.
                   intents: { ...current.intents, ...run.intents },
                   converted: { ...current.converted, ...run.intents },
@@ -854,7 +866,7 @@ function useStudioState() {
       };
       return await generate(
         workflowSettings(
-          addLoras(graph, run.loras || []),
+          addImages(addLoras(graph, run.loras || []), run.images || [], run.fields),
           name,
           next,
           job.settings.positive,

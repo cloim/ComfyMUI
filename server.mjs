@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { openStateDb } from './state-db.mjs';
 import { stateApi, SHARED_API_PATH } from './state-api.mjs';
 import { objectInfoMiddleware } from './object-info.mjs';
+import { imageUrlImportMiddleware } from './image-url-import.mjs';
 
 const app = express();
 const upstream = process.env.COMFY_URL || 'http://127.0.0.1:8188';
@@ -171,6 +172,8 @@ async function handleThumbnail(req, res) {
       .json({ error: { message: '썸네일 생성 중 오류가 발생했습니다: ' + err.message } });
   }
 }
+
+app.use(imageUrlImportMiddleware({ sameOrigin }));
 
 app.get('/api/gallery', async (req, res) => {
   if (!sameOrigin(req))

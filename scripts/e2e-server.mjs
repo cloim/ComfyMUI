@@ -319,8 +319,8 @@ schema.TextEncodeQwenImage21 = {
   input: {
     required: {
       clip: ['CLIP'],
-      prompt: ['STRING'],
-      negative_prompt: ['STRING'],
+      prompt: ['STRING', { multiline: true }],
+      negative_prompt: ['STRING', { multiline: true }],
       resolution: ['INT'],
       images: ['COMFY_AUTOGROW_V3'],
     },
@@ -542,6 +542,57 @@ workflowFiles['Mock/LoRA switch.json'] = (() => {
   );
   return graph;
 })();
+workflowFiles['Mock/Qwen Reference.json'] = {
+  nodes: [
+    { id: 1, type: 'CheckpointLoaderSimple', widgets_values: ['Flux1.D/test-model.safetensors'] },
+    { id: 2, type: 'LoadImage', title: '참조 이미지 1', widgets_values: ['example.png', 'image'] },
+    { id: 3, type: 'LoadImage', title: '참조 이미지 2', widgets_values: ['dog.jpg', 'image'] },
+    {
+      id: 4,
+      type: 'TextEncodeQwenImage21',
+      title: '프롬프트',
+      inputs: [
+        { name: 'clip', link: 1 },
+        { name: 'images.image_1', link: 2 },
+        { name: 'images.image_2', link: 3 },
+      ],
+      widgets_values: ['', '', 1024],
+    },
+    { id: 5, type: 'EmptyLatentImage', widgets_values: [896, 1152, 1] },
+    {
+      id: 6,
+      type: 'KSampler',
+      inputs: [
+        { name: 'model', link: 4 },
+        { name: 'positive', link: 5 },
+        { name: 'negative', link: 6 },
+        { name: 'latent_image', link: 7 },
+      ],
+      widgets_values: [1, 'randomize', 8, 1, 'euler', 'simple', 1],
+    },
+    {
+      id: 7,
+      type: 'VAEDecode',
+      inputs: [
+        { name: 'samples', link: 8 },
+        { name: 'vae', link: 9 },
+      ],
+    },
+    { id: 8, type: 'SaveImage', inputs: [{ name: 'images', link: 10 }], widgets_values: ['ref'] },
+  ],
+  links: [
+    [1, 1, 1, 4, 0, 'CLIP'],
+    [2, 2, 0, 4, 1, 'IMAGE'],
+    [3, 3, 0, 4, 2, 'IMAGE'],
+    [4, 1, 0, 6, 0, 'MODEL'],
+    [5, 4, 0, 6, 1, 'CONDITIONING'],
+    [6, 4, 1, 6, 2, 'CONDITIONING'],
+    [7, 5, 0, 6, 3, 'LATENT'],
+    [8, 6, 0, 7, 0, 'LATENT'],
+    [9, 1, 2, 7, 1, 'VAE'],
+    [10, 7, 0, 8, 0, 'IMAGE'],
+  ],
+};
 const mock = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const send = (body, status = 200) => {

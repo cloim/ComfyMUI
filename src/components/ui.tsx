@@ -482,12 +482,14 @@ function ResetButton({ label, recommend }: { label: string; recommend: Recommend
 export const modifiedField = 'border-amber-300 bg-amber-50';
 export function Field({
   label,
+  badge,
   children,
   hint,
   help,
   recommend,
 }: {
   label: string;
+  badge?: ReactNode;
   children: ReactNode;
   hint?: string;
   help?: ReactNode;
@@ -497,10 +499,15 @@ export function Field({
     <div className="flex min-w-0 flex-col gap-1.5">
       <div
         data-ui-audit-contrast
-        className="flex min-h-4 items-center gap-1 text-xs font-semibold text-ink/80"
+        className={`flex min-h-4 items-center gap-1 text-xs font-semibold text-ink/80 ${badge ? 'justify-between' : ''}`}
       >
-        {label}
-        {help && <HelpTip label={label}>{help}</HelpTip>}
+        <span className="flex min-w-0 items-center gap-1">
+          {label}
+          {help && <HelpTip label={label}>{help}</HelpTip>}
+        </span>
+        {badge && (
+          <span className="shrink-0 font-mono text-2xs font-medium text-muted">{badge}</span>
+        )}
       </div>
       {recommend ? (
         <div className="flex min-w-0 items-center gap-1">

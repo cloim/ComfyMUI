@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ChevronDown,
   ChevronUp,
+  Link2,
   ListChecks,
   Plus,
   RefreshCw,
@@ -12,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { useStudioSelector } from '../studio';
-import { imageUrl, uploadImage } from '../api';
+import { imageUrl, importImageFromUrl, uploadImage } from '../api';
 import { newId } from '../domain';
 import { assistEncoder, NO_TEXT_ENCODER, writePrompt } from '../assist';
 import { assetFamily } from '../models';
@@ -36,6 +37,7 @@ import {
   notInstalled,
   promptContext,
   referenceAnchor,
+  referenceLoadIds,
   reorderFields,
   megapixelSteps,
   sizeChoice,
@@ -289,7 +291,8 @@ export function WorkflowRunner() {
       ? labels[fields.indexOf(primary)]
       : fieldLabel(sources.get(primary)!, 'size')
     ).replace(/너비|비율/, '크기');
-  const isRatioPair = (firstId: string) => /^aspect_ratio(_\d+)?$/.test(sources.get(firstId)!.widget);
+  const isRatioPair = (firstId: string) =>
+    /^aspect_ratio(_\d+)?$/.test(sources.get(firstId)!.widget);
   const ratioValueOf = (id: string) => {
     const raw = valueOf(sources.get(id)!);
     return typeof raw === 'string' ? raw : String(sources.get(id)!.value ?? '');
@@ -368,17 +371,35 @@ export function WorkflowRunner() {
       onChange={setLoras}
     />
   );
-  const refImageField = refAnchor
-    ? fields.find((id) => !inCard.has(id) && id.startsWith(`${refAnchor.loadId}#`))
+  const refLoadIds = useMemo(
+    () => (compiled && refAnchor ? referenceLoadIds(compiled.graph, refAnchor) : []),
+    [compiled, refAnchor],
+  );
+  const visibleRefFields = refLoadIds
+    .map((loadId) => `${loadId}#image`)
+    .filter((id) => fields.includes(id) && !inCard.has(id));
+  const refSlot = new Map<string, number>();
+  visibleRefFields.forEach((id, index) => refSlot.set(id, index + 1));
+  const totalRefImages = visibleRefFields.length + extraImages.length;
+  // Place added reference images after the last visible reference image, not between slots.
+  const refImageField = visibleRefFields.length
+    ? fields.reduce<string | undefined>(
+        (last, id) => (visibleRefFields.includes(id) ? id : last),
+        undefined,
+      )
     : undefined;
   const imageBlock = refAnchor && (
     <ExtraImages
       key="extra-images"
       base={base}
+      startIndex={visibleRefFields.length + 1}
+      showBadge={totalRefImages >= 2}
       images={extraImages}
       uploading={uploading}
       onChange={setImages}
       onUpload={(index, file) => void uploadExtraImage(index, file)}
+      onImportUrl={(index, url) => importExtraImageUrl(index, url)}
+      onAddFromUrl={(url) => addExtraImageFromUrl(url)}
     />
   );
 
@@ -467,7 +488,7 @@ export function WorkflowRunner() {
         const context = promptContext(
           {
             ...compiled,
-            graph: addImages(addLoras(compiled.graph, extraLoras), extraImages),
+            graph: addImages(addLoras(compiled.graph, extraLoras), extraImages, fields),
           },
           inputs.values,
         );
@@ -479,6 +500,7 @@ export function WorkflowRunner() {
             idea: intentOf(id),
             video: context.video,
             reference: context.reference,
+            ...(context.referenceCount && { referenceCount: context.referenceCount }),
             ...(context.model && { model: context.model, loras: context.loras }),
           },
           context.photo ? imageRef(context.photo) : undefined,
@@ -520,6 +542,23 @@ export function WorkflowRunner() {
       setUploading('');
     }
   }
+  async function importFieldUrl(source: WidgetSource, url: string) {
+    setUploading(source.id);
+    try {
+      const file = await importImageFromUrl(url);
+      const image = await uploadImage(base, file, 'workflow', newId());
+      setValue(
+        source.id,
+        image.subfolder ? `${image.subfolder}/${image.filename}` : image.filename,
+      );
+      return true;
+    } catch (error) {
+      notify((error as Error).message);
+      return false;
+    } finally {
+      setUploading('');
+    }
+  }
   async function uploadExtraImage(index: number, file: File | undefined) {
     if (!file) return;
     const key = `extra-image-${index}`;
@@ -533,6 +572,43 @@ export function WorkflowRunner() {
       }));
     } catch (error) {
       notify((error as Error).message);
+    } finally {
+      setUploading('');
+    }
+  }
+  async function importExtraImageUrl(index: number, url: string) {
+    const key = `extra-image-${index}`;
+    setUploading(key);
+    try {
+      const file = await importImageFromUrl(url);
+      const image = await uploadImage(base, file, 'workflow', newId());
+      const name = image.subfolder ? `${image.subfolder}/${image.filename}` : image.filename;
+      update((current) => ({
+        ...current,
+        images: (current.images || []).map((item, i) => (i === index ? name : item)),
+      }));
+      return true;
+    } catch (error) {
+      notify((error as Error).message);
+      return false;
+    } finally {
+      setUploading('');
+    }
+  }
+  async function addExtraImageFromUrl(url: string) {
+    setUploading('extra-image-add');
+    try {
+      const file = await importImageFromUrl(url);
+      const image = await uploadImage(base, file, 'workflow', newId());
+      const name = image.subfolder ? `${image.subfolder}/${image.filename}` : image.filename;
+      update((current) => ({
+        ...current,
+        images: [...(current.images || []), name],
+      }));
+      return true;
+    } catch (error) {
+      notify((error as Error).message);
+      return false;
     } finally {
       setUploading('');
     }
@@ -561,8 +637,7 @@ export function WorkflowRunner() {
       (id) => roles.get(id) === 'image' && !String(valueOf(sources.get(id)!) ?? '').trim(),
     );
     if (emptyImage) return notify(`${labels[fields.indexOf(emptyImage)]}를 선택해 주세요`);
-    if (extraImages.some((img) => !img))
-      return notify('추가한 참조 이미지를 선택해 주세요');
+    if (extraImages.some((img) => !img)) return notify('추가한 참조 이미지를 선택해 주세요');
     await runWorkflow(
       {
         base,
@@ -594,9 +669,7 @@ export function WorkflowRunner() {
     const pair = sizeCards.get(id);
     const ratioPair = pair ? isRatioPair(pair[0]) : false;
     const ratioChoice: SizeChoice | undefined =
-      pair && ratioPair
-        ? { ratio: ratioValueOf(pair[0]), megapixels: pixels(pair[1]) }
-        : undefined;
+      pair && ratioPair ? { ratio: ratioValueOf(pair[0]), megapixels: pixels(pair[1]) } : undefined;
     const field = pair ? (
       <SizeField
         key={id}
@@ -613,7 +686,11 @@ export function WorkflowRunner() {
           ratioPair
             ? update((current) => ({
                 ...current,
-                values: { ...current.values, [pair[0]]: choice.ratio, [pair[1]]: choice.megapixels },
+                values: {
+                  ...current.values,
+                  [pair[0]]: choice.ratio,
+                  [pair[1]]: choice.megapixels,
+                },
               }))
             : setSize(...pair, choice)
         }
@@ -669,6 +746,7 @@ export function WorkflowRunner() {
         source={source}
         role={roles.get(id)!}
         label={labels[index]}
+        badge={totalRefImages >= 2 && refSlot.has(id) ? `이미지 ${refSlot.get(id)}` : undefined}
         value={valueOf(source)}
         choices={fieldChoices(source, valueOf(source), familyAssignments, compiled?.graph)}
         random={inputs.random[id] ?? source.control === 'randomize'}
@@ -682,6 +760,7 @@ export function WorkflowRunner() {
           }))
         }
         onUpload={(file) => void upload(source, file)}
+        onImportUrl={(url) => importFieldUrl(source, url)}
       />
     );
     const lora = id === loraField ? loraBlock : null;
@@ -1072,33 +1151,60 @@ function ExtraLoras({
   );
 }
 
-// Reference images added after the workflow's first reference image.
+// Reference images added after the workflow's visible reference images.
 function ExtraImages({
   base,
+  startIndex,
+  showBadge,
   images,
   uploading,
   onChange,
   onUpload,
+  onImportUrl,
+  onAddFromUrl,
 }: {
   base: string;
+  startIndex: number;
+  showBadge: boolean;
   images: string[];
   uploading: string;
   onChange: (images: string[]) => void;
   onUpload: (index: number, file: File | undefined) => void;
+  onImportUrl: (index: number, url: string) => Promise<boolean>;
+  onAddFromUrl: (url: string) => Promise<boolean>;
 }) {
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [linkText, setLinkText] = useState('');
+  const adding = uploading === 'extra-image-add';
+  async function submitLink(e: React.FormEvent) {
+    e.preventDefault();
+    const text = linkText.trim();
+    if (!text || adding) return;
+    const ok = await onAddFromUrl(text);
+    if (ok) {
+      setLinkText('');
+      setLinkOpen(false);
+    }
+  }
   return (
     <div className="flex min-w-0 flex-col gap-2">
       {images.map((image, index) => {
-        const label = `추가 참조 이미지 ${index + 1}`;
+        const slot = startIndex + index;
+        const label = `참조 이미지 ${slot}`;
         return (
           <div key={index} className="input-card gap-2.5">
             <div className="flex min-h-4 items-center justify-between gap-2">
               <span className="text-xs font-semibold text-ink/80">{label}</span>
-              <IconButton
-                icon={Trash2}
-                label={`${label} 제거`}
-                onClick={() => onChange(images.filter((_, i) => i !== index))}
-              />
+              <span className="flex items-center gap-1.5">
+                {showBadge && (
+                  <span className="font-mono text-2xs font-medium text-muted">이미지 {slot}</span>
+                )}
+                <IconButton
+                  icon={Trash2}
+                  label={`${label} 제거`}
+                  onClick={() => onChange(images.filter((_, i) => i !== index))}
+                />
+              </span>
             </div>
             <ImagePicker
               base={base}
@@ -1106,22 +1212,75 @@ function ExtraImages({
               value={image}
               uploading={uploading === `extra-image-${index}`}
               onUpload={(file) => onUpload(index, file)}
+              onImportUrl={(url) => onImportUrl(index, url)}
               onClear={() => onChange(images.map((item, i) => (i === index ? '' : item)))}
             />
           </div>
         );
       })}
-      <button
-        type="button"
-        className="btn-secondary flex items-center gap-1.5 self-start"
-        disabled={images.length >= 10}
-        onClick={() => onChange([...images, ''])}
-      >
-        <Plus size={14} aria-hidden="true" />
-        참조 이미지 추가
-      </button>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className="btn-secondary flex items-center gap-1.5"
+          disabled={images.length >= 10 || adding}
+          onClick={() => onChange([...images, ''])}
+        >
+          <Plus size={14} aria-hidden="true" />
+          참조 이미지 추가
+        </button>
+        <button
+          type="button"
+          className="btn-secondary flex items-center gap-1.5"
+          aria-expanded={linkOpen}
+          disabled={images.length >= 10 || adding}
+          onClick={() => setLinkOpen((v) => !v)}
+        >
+          <Link2 size={14} aria-hidden="true" />
+          링크로 추가
+        </button>
+      </div>
+      {linkOpen && (
+        <form
+          onSubmit={(e) => void submitLink(e)}
+          className="input-card flex-row items-center gap-2 p-2.5"
+        >
+          <input
+            type="text"
+            inputMode="url"
+            aria-label="참조 이미지 링크 주소"
+            placeholder="핀터레스트 공유 링크 또는 이미지 주소"
+            className="field min-w-0 flex-1 text-xs"
+            value={linkText}
+            onChange={(e) => setLinkText(e.target.value)}
+            disabled={adding}
+            autoFocus
+          />
+          <button
+            type="submit"
+            className="btn-primary flex shrink-0 items-center gap-1.5"
+            disabled={adding || !linkText.trim()}
+          >
+            {adding ? <Spinner /> : '가져오기'}
+          </button>
+        </form>
+      )}
     </div>
   );
+}
+
+function extractDroppedImageUrl(transfer: DataTransfer): string {
+  // Prefer direct image src from dragged browser <img> (e.g. Pinterest secret/public board tiles).
+  const html = transfer.getData('text/html') || '';
+  const imgSrc = /<img[^>]+src=["'](https?:\/\/[^"']+)["']/i.exec(html)?.[1];
+  if (imgSrc) return imgSrc.replaceAll('&amp;', '&');
+  const uriList = (transfer.getData('text/uri-list') || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => /^https?:\/\//i.test(line));
+  if (uriList) return uriList;
+  const plain = (transfer.getData('text/plain') || '').trim();
+  if (/^https?:\/\//i.test(plain)) return plain;
+  return '';
 }
 
 function ImagePicker({
@@ -1130,6 +1289,7 @@ function ImagePicker({
   value,
   uploading,
   onUpload,
+  onImportUrl,
   onClear,
 }: {
   base: string;
@@ -1137,62 +1297,166 @@ function ImagePicker({
   value: string;
   uploading: boolean;
   onUpload: (file: File | undefined) => void;
+  onImportUrl?: (url: string) => Promise<boolean>;
   onClear?: () => void;
 }) {
   const [viewerOpen, setViewerOpen] = useState(false);
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [linkText, setLinkText] = useState('');
+  const [dragOver, setDragOver] = useState(false);
   const src = value ? imageUrl(base, imageRef(value)) : '';
+  async function submitLink(e: React.FormEvent) {
+    e.preventDefault();
+    const text = linkText.trim();
+    if (!text || !onImportUrl || uploading) return;
+    const ok = await onImportUrl(text);
+    if (ok) {
+      setLinkText('');
+      setLinkOpen(false);
+    }
+  }
+  function handlePaste(e: React.ClipboardEvent) {
+    if (uploading) return;
+    const items = Array.from(e.clipboardData?.items || []);
+    const imageItem = items.find((item) => item.kind === 'file' && item.type.startsWith('image/'));
+    if (imageItem) {
+      const file = imageItem.getAsFile();
+      if (file) {
+        e.preventDefault();
+        setLinkOpen(false);
+        setLinkText('');
+        onUpload(file);
+        return;
+      }
+    }
+    const html = e.clipboardData?.getData('text/html') || '';
+    const imgSrc = /<img[^>]+src=["'](https?:\/\/[^"']+)["']/i.exec(html)?.[1];
+    if (imgSrc && onImportUrl && e.target === e.currentTarget) {
+      e.preventDefault();
+      void onImportUrl(imgSrc.replaceAll('&amp;', '&'));
+    }
+  }
+  function handleDrop(e: React.DragEvent) {
+    e.preventDefault();
+    setDragOver(false);
+    if (uploading) return;
+    const file = Array.from(e.dataTransfer.files || []).find((f) => f.type.startsWith('image/'));
+    if (file) {
+      onUpload(file);
+      return;
+    }
+    const droppedUrl = extractDroppedImageUrl(e.dataTransfer);
+    if (droppedUrl && onImportUrl) {
+      void onImportUrl(droppedUrl);
+    }
+  }
   return (
-    <div className="flex min-w-0 items-center gap-2.5 rounded-lg bg-paper p-2.5">
-      {value ? (
-        <div className="relative h-14 w-14 shrink-0">
-          <button
-            type="button"
-            aria-label={`${label} 크게 보기`}
-            onClick={() => setViewerOpen(true)}
-            className="block h-14 w-14 cursor-zoom-in overflow-hidden rounded-md bg-stone focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink"
-          >
-            <img src={src} alt={label} className="h-14 w-14 object-cover" />
-          </button>
-          {onClear && (
+    <div
+      tabIndex={0}
+      onPaste={handlePaste}
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!dragOver) setDragOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false);
+      }}
+      onDrop={handleDrop}
+      className={`flex min-w-0 flex-col gap-2 rounded-lg p-2.5 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-olive/50 ${
+        dragOver ? 'bg-olive/10 ring-2 ring-olive/60' : 'bg-paper'
+      }`}
+    >
+      <div className="flex min-w-0 items-center gap-2.5">
+        {value ? (
+          <div className="relative h-14 w-14 shrink-0">
             <button
               type="button"
-              aria-label={`${label} 사진 제거`}
-              title="이미지 제거"
-              disabled={uploading}
-              onClick={() => {
-                setViewerOpen(false);
-                onClear();
-              }}
-              className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full border border-white bg-ink text-white shadow-sm transition-colors hover:bg-red-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink disabled:opacity-50"
+              aria-label={`${label} 크게 보기`}
+              onClick={() => setViewerOpen(true)}
+              className="block h-14 w-14 cursor-zoom-in overflow-hidden rounded-md bg-stone focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink"
             >
-              <X size={11} strokeWidth={2.5} aria-hidden="true" />
+              <img src={src} alt={label} className="h-14 w-14 object-cover" />
             </button>
-          )}
+            {onClear && (
+              <button
+                type="button"
+                aria-label={`${label} 사진 제거`}
+                title="이미지 제거"
+                disabled={uploading}
+                onClick={() => {
+                  setViewerOpen(false);
+                  onClear();
+                }}
+                className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full border border-white bg-ink text-white shadow-sm transition-colors hover:bg-red-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ink disabled:opacity-50"
+              >
+                <X size={11} strokeWidth={2.5} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        ) : (
+          <span className="h-14 w-14 shrink-0 rounded-md bg-stone" />
+        )}
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+          <span className="min-w-0 truncate text-xs" title={value}>
+            {value || '사진 선택·드래그·붙여넣기(Ctrl+V)'}
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <label
+              className={`btn-secondary flex shrink-0 cursor-pointer items-center gap-1.5 ${uploading ? 'opacity-60' : ''}`}
+            >
+              {uploading ? <Spinner /> : <Upload size={14} />}
+              {value ? '사진 바꾸기' : '사진 고르기'}
+              <input
+                type="file"
+                aria-label={`${label} 선택`}
+                accept="image/jpeg,image/png,image/webp"
+                className="sr-only"
+                disabled={uploading}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  onUpload(file);
+                }}
+              />
+            </label>
+            {onImportUrl && (
+              <button
+                type="button"
+                className="btn-secondary flex shrink-0 items-center gap-1.5"
+                aria-label={`${label} 링크로 불러오기`}
+                aria-expanded={linkOpen}
+                disabled={uploading}
+                onClick={() => setLinkOpen((v) => !v)}
+              >
+                <Link2 size={14} aria-hidden="true" />
+                링크
+              </button>
+            )}
+          </div>
         </div>
-      ) : (
-        <span className="h-14 w-14 shrink-0 rounded-md bg-stone" />
+      </div>
+      {linkOpen && onImportUrl && (
+        <form onSubmit={(e) => void submitLink(e)} className="flex min-w-0 items-center gap-1.5">
+          <input
+            type="text"
+            inputMode="url"
+            aria-label={`${label} 링크 주소`}
+            placeholder="핀터레스트 링크·이미지 주소 또는 이미지 Ctrl+V"
+            className="field min-w-0 flex-1 text-xs"
+            value={linkText}
+            onChange={(e) => setLinkText(e.target.value)}
+            disabled={uploading}
+            autoFocus
+          />
+          <button
+            type="submit"
+            className="btn-primary flex shrink-0 items-center gap-1.5"
+            disabled={uploading || !linkText.trim()}
+          >
+            {uploading ? <Spinner /> : '가져오기'}
+          </button>
+        </form>
       )}
-      <span className="min-w-0 flex-1 truncate text-xs" title={value}>
-        {value || '선택한 사진이 없어요'}
-      </span>
-      <label
-        className={`btn-secondary flex shrink-0 cursor-pointer items-center gap-1.5 ${uploading ? 'opacity-60' : ''}`}
-      >
-        {uploading ? <Spinner /> : <Upload size={14} />}
-        {value ? '사진 바꾸기' : '사진 고르기'}
-        <input
-          type="file"
-          aria-label={`${label} 선택`}
-          accept="image/jpeg,image/png,image/webp"
-          className="sr-only"
-          disabled={uploading}
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            e.target.value = '';
-            onUpload(file);
-          }}
-        />
-      </label>
       {src && (
         <ImageViewer src={src} alt={label} open={viewerOpen} onClose={() => setViewerOpen(false)} />
       )}
@@ -1253,6 +1517,7 @@ function WorkflowField({
   source,
   role,
   label,
+  badge,
   value,
   choices,
   random,
@@ -1261,10 +1526,12 @@ function WorkflowField({
   onChange,
   onRandom,
   onUpload,
+  onImportUrl,
 }: {
   source: WidgetSource;
   role: FieldRole;
   label: string;
+  badge?: string;
   value: unknown;
   choices: string[];
   random: boolean;
@@ -1273,17 +1540,19 @@ function WorkflowField({
   onChange: (value: unknown) => void;
   onRandom: (random: boolean) => void;
   onUpload: (file: File | undefined) => void;
+  onImportUrl: (url: string) => Promise<boolean>;
 }) {
   const spec = source.spec;
   if (role === 'image' && typeof value === 'string')
     return (
-      <Field label={label}>
+      <Field label={label} badge={badge}>
         <ImagePicker
           base={base}
           label={label}
           value={value}
           uploading={uploading}
           onUpload={onUpload}
+          onImportUrl={onImportUrl}
           onClear={() => onChange('')}
         />
       </Field>
@@ -1530,6 +1799,7 @@ function FieldEditor({
     reorder(next);
   };
   const heights = new Set(pairs.values());
+  const refFieldIds = new Set(referenceLoadIds(workflow.graph).map((id) => `${id}#image`));
   return (
     <Modal
       title="입력 항목 편집"
@@ -1632,7 +1902,9 @@ function FieldEditor({
                                 ? `${source.value} · ${byId.get(height)!.value} MP`
                                 : `${source.value} × ${byId.get(height)!.value}`
                             }`
-                          : `${source.widget} · ${String(source.value).slice(0, 60) || '(비어 있음)'}`}
+                          : !checked && refFieldIds.has(source.id)
+                            ? `${source.widget} · 꺼두면 참조에서 제외돼요`
+                            : `${source.widget} · ${String(source.value).slice(0, 60) || '(비어 있음)'}`}
                       </span>
                     </span>
                     {notInstalled(source, source.value) && (

@@ -54,6 +54,7 @@ export type AssistRequest = {
   idea: string;
   video?: boolean;
   reference?: boolean;
+  referenceCount?: number;
   model?: string;
   loras?: Lora[];
 };
@@ -75,12 +76,23 @@ export function assistInstruction(r: AssistRequest): string {
   const rules = `${context} ${RULES} ${EXCLUSIONS}`;
   if (r.mode === 'edit')
     return `Look at the photo as the original to edit. Write concise English instructions for an image-editing model. State exactly what changes in one sentence, then explicitly state what must stay the same in a separate sentence. Preserve identity, pose, framing, background and light where applicable unless requested otherwise.${rules}\nRequested change: ${idea}`;
-  if (r.mode === 'reference')
-    return `Look at the photo: it is a reference for a new image. ${IMAGE_STYLE} Take from the reference only what the request asks for (such as the person, outfit, object or style) and describe it concretely in words; describe the rest of the scene from the request.${rules} Request: ${idea}`;
+  if (r.mode === 'reference') {
+    const multi =
+      (r.referenceCount ?? 1) > 1
+        ? ` The target model receives ${r.referenceCount} reference images (image 1 through image ${r.referenceCount}); only image 1 is attached here. Keep explicit references such as "image 1" and "image 2" from the request intact so the model knows which image provides each person, object, pose, or background.`
+        : '';
+    return `Look at the photo: it is a reference for a new image.${multi} ${IMAGE_STYLE} Take from the reference only what the request asks for (such as the person, outfit, object or style) and describe it concretely in words; describe the rest of the scene from the request.${rules} Request: ${idea}`;
+  }
   if (r.mode === 'remake')
     return `Look at the photo: it will be redrawn from your prompt. ${IMAGE_STYLE} Describe the photo's subject, pose, composition, setting, lighting and mood as they should stay, with the requested change applied.${rules} Requested change: ${idea || 'none'}`;
-  if (r.mode === 'motion')
-    return `Look at the photo: it is ${r.reference ? 'the visual reference <Picture 1> for a video; refer to it as <Picture 1>' : 'the first frame of a video'}. ${VIDEO_STYLE} Use the photo to anchor the appearance and setting. Keep appearance and framing where the request calls for it. Requested motion: ${idea || 'natural, subtle motion that suits the scene'}.${rules}`;
+  if (r.mode === 'motion') {
+    const refHint = r.reference
+      ? (r.referenceCount ?? 1) > 1
+        ? `the first visual reference <Picture 1> of ${r.referenceCount} references (<Picture 1> through <Picture ${r.referenceCount}>) for a video; keep explicit references intact`
+        : 'the visual reference <Picture 1> for a video; refer to it as <Picture 1>'
+      : 'the first frame of a video';
+    return `Look at the photo: it is ${refHint}. ${VIDEO_STYLE} Use the photo to anchor the appearance and setting. Keep appearance and framing where the request calls for it. Requested motion: ${idea || 'natural, subtle motion that suits the scene'}.${rules}`;
+  }
   if (r.video)
     return `${VIDEO_STYLE} Describe the subject's appearance and the setting once, briefly. Request: ${idea}.${rules}`;
   return `${IMAGE_STYLE} Keep every detail of the request and fill in what it leaves open. Request: ${idea}.${rules}`;

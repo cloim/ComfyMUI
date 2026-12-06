@@ -613,7 +613,8 @@ export function suggestFields({ sources, graph }: CompiledWorkflow) {
   const otherRank = (s: WidgetSource) =>
     s.nodeType === 'UpscaleModelLoader'
       ? 0
-      : /^Primitive/.test(s.nodeType) && typeof s.value !== 'boolean'
+      : s.nodeType === 'ComfyMUIGPUTextGenerate' ||
+          (/^Primitive/.test(s.nodeType) && typeof s.value !== 'boolean')
         ? 1
         : 2;
   return sources
@@ -960,10 +961,21 @@ export function promptContext(c: CompiledWorkflow, values: WorkflowValues) {
       model: Number(n.inputs.strength_model ?? 1),
       clip: Number(n.inputs.strength_clip ?? 0),
     }));
-  const photo = c.sources
-    .filter(isImage)
-    .map((s) => (Object.hasOwn(values, s.id) ? values[s.id] : s.value))
-    .find((v): v is string => typeof v === 'string' && Boolean(v));
+  const loadNodes = new Set(
+    Object.entries(c.graph)
+      .filter(([, n]) => n.class_type === 'LoadImage')
+      .map(([id]) => id),
+  );
+  const photo =
+    c.sources
+      .filter((s) => isImage(s) && (!loadNodes.size || s.targets.some((t) => loadNodes.has(t))))
+      .map((s) => (Object.hasOwn(values, s.id) ? values[s.id] : s.value))
+      .find((v): v is string => typeof v === 'string' && Boolean(v)) ||
+    Object.values(c.graph)
+      .filter((n) => n.class_type === 'LoadImage')
+      .map((n) => n.inputs.image)
+      .find((v): v is string => typeof v === 'string' && Boolean(v));
+  const referenceCount = referenceLoadIds(c.graph).length;
   const video = c.media === 'video';
   // The encoder sees the photo through an edit encoder, Qwen Image 2.1's image inputs, a
   // reference latent (Flux Kontext) or a video reference node.
@@ -994,6 +1006,7 @@ export function promptContext(c: CompiledWorkflow, values: WorkflowValues) {
     video,
     mode,
     reference,
+    ...(referenceCount > 1 && { referenceCount }),
     photo: mode === 'write' ? undefined : photo,
   } as const;
 }
@@ -1079,56 +1092,143 @@ export type ReferenceAnchor = {
   mode: 'qwen' | 'qwen_plus' | 'h3' | 'stitch';
 };
 
+const loadFrom = (graph: Workflow, link: unknown) => {
+  if (!Array.isArray(link)) return undefined;
+  const id = String(link[0]);
+  return graph[id]?.class_type === 'LoadImage' ? id : undefined;
+};
+
+function referenceSlotSpec(mode: Exclude<ReferenceAnchor['mode'], 'stitch'>) {
+  return mode === 'qwen'
+    ? { prefix: 'images.image_', start: 1 }
+    : mode === 'qwen_plus'
+      ? { prefix: 'image', start: 1 }
+      : { prefix: 'ref_images.ref_image_', start: 0 };
+}
+
+function stitchChain(graph: Workflow, startId: string): { stitchIds: string[]; loadIds: string[] } {
+  const stitchIds: string[] = [];
+  const loadIds: string[] = [];
+  let current: string | undefined = startId;
+  const seen = new Set<string>();
+  while (current && !seen.has(current)) {
+    seen.add(current);
+    const node = graph[current];
+    if (!node || node.class_type !== 'ImageStitch') break;
+    stitchIds.push(current);
+    const first = loadFrom(graph, node.inputs.image1);
+    if (first && !loadIds.includes(first)) loadIds.push(first);
+    const second = loadFrom(graph, node.inputs.image2);
+    if (second && !loadIds.includes(second)) loadIds.push(second);
+    const nextEntry = Object.entries(graph).find(
+      ([id, n]) =>
+        !seen.has(id) &&
+        n.class_type === 'ImageStitch' &&
+        Array.isArray(n.inputs.image1) &&
+        String(n.inputs.image1[0]) === current,
+    );
+    current = nextEntry?.[0];
+  }
+  return { stitchIds, loadIds };
+}
+
 // The multi-reference node and its first LoadImage node, for adding extra reference images.
+// Dedicated multi-reference encoders take priority over ImageStitch, since a workflow may
+// also use ImageStitch solely to build a side-by-side preview for a VLM prompt helper.
 export function referenceAnchor(graph: Workflow): ReferenceAnchor | undefined {
-  const loadFrom = (link: unknown) => {
-    if (!Array.isArray(link)) return undefined;
-    const id = String(link[0]);
-    return graph[id]?.class_type === 'LoadImage' ? id : undefined;
-  };
+  let stitchAnchor: ReferenceAnchor | undefined;
   for (const [id, node] of Object.entries(graph)) {
     if (node.class_type === 'TextEncodeQwenImage21' && node.inputs.resolution !== 0) {
-      const loadId = loadFrom(node.inputs['images.image_1']);
+      const loadId = loadFrom(graph, node.inputs['images.image_1']);
       if (loadId) return { targetId: id, loadId, mode: 'qwen' };
     }
     if (node.class_type === 'TextEncodeQwenImageEditPlus') {
-      const loadId = loadFrom(node.inputs.image1);
+      const loadId = loadFrom(graph, node.inputs.image1);
       if (loadId) return { targetId: id, loadId, mode: 'qwen_plus' };
     }
     if (node.class_type === 'MiniMaxH3ReferenceToVideo') {
-      const loadId = loadFrom(node.inputs['ref_images.ref_image_0']);
+      const loadId = loadFrom(graph, node.inputs['ref_images.ref_image_0']);
       if (loadId) return { targetId: id, loadId, mode: 'h3' };
     }
-    if (node.class_type === 'ImageStitch') {
-      const loadId = loadFrom(node.inputs.image1);
-      if (loadId) return { targetId: id, loadId, mode: 'stitch' };
+    if (!stitchAnchor && node.class_type === 'ImageStitch') {
+      const loadId = loadFrom(graph, node.inputs.image1);
+      if (loadId) stitchAnchor = { targetId: id, loadId, mode: 'stitch' };
     }
   }
-  return undefined;
+  return stitchAnchor;
 }
 
-export function addImages(graph: Workflow, images: string[]): Workflow {
+// All LoadImage node IDs currently wired to the multi-reference anchor, in slot order.
+export function referenceLoadIds(graph: Workflow, anchor = referenceAnchor(graph)): string[] {
+  if (!anchor) return [];
+  if (anchor.mode === 'stitch') return stitchChain(graph, anchor.targetId).loadIds;
+  const target = graph[anchor.targetId];
+  if (!target) return [];
+  const { prefix } = referenceSlotSpec(anchor.mode);
+  const pattern = new RegExp(`^${prefix.replace('.', '\\.')}(\\d+)$`);
+  return Object.keys(target.inputs)
+    .map((key) => {
+      const match = pattern.exec(key);
+      return match ? { key, index: Number(match[1]) } : null;
+    })
+    .filter((entry): entry is { key: string; index: number } => Boolean(entry))
+    .sort((a, b) => a.index - b.index)
+    .map(({ key }) => loadFrom(graph, target.inputs[key]))
+    .filter((id): id is string => Boolean(id));
+}
+
+// Wires extra reference images onto the multi-reference anchor. When `visibleFields` is given,
+// reference LoadImage nodes hidden by the user are disconnected so their default placeholders
+// never occupy slots ahead of added images, and remaining slots are numbered contiguously.
+export function addImages(graph: Workflow, images: string[], visibleFields?: string[]): Workflow {
   const anchor = referenceAnchor(graph);
   const extra = images.filter(Boolean);
-  if (!anchor || !extra.length) return graph;
+  if (!anchor) return graph;
+  const wired = referenceLoadIds(graph, anchor);
+  const visibleSet = visibleFields ? new Set(visibleFields) : undefined;
+  let kept = visibleSet ? wired.filter((id) => visibleSet.has(`${id}#image`)) : wired;
+  if (!kept.length && !extra.length && wired.length) kept = [wired[0]];
+  const dropped = wired.filter((id) => !kept.includes(id));
+  if (!extra.length && !dropped.length) return graph;
+
   const result: Workflow = Object.fromEntries(
     Object.entries(graph).map(([id, node]) => [id, { ...node, inputs: { ...node.inputs } }]),
   );
+  const addedIds: string[] = [];
+  extra.forEach((image, index) => {
+    const loadId = `cm-image-${index + 1}`;
+    result[loadId] = {
+      class_type: 'LoadImage',
+      inputs: { image },
+      _meta: { title: `참조 이미지 ${kept.length + index + 1}` },
+    };
+    addedIds.push(loadId);
+  });
+  const allIds = [...kept, ...addedIds];
+
   if (anchor.mode === 'stitch') {
-    let tail = anchor.targetId;
-    extra.forEach((image, index) => {
-      const loadId = `cm-image-${index + 1}`;
-      result[loadId] = {
-        class_type: 'LoadImage',
-        inputs: { image },
-        _meta: { title: `참조 이미지 ${index + 2}` },
-      };
-      const node = result[tail];
-      if (node.inputs.image2 === undefined) {
-        node.inputs.image2 = [loadId, 0];
-        return;
+    const { stitchIds } = stitchChain(result, anchor.targetId);
+    const firstStitch = stitchIds[0];
+    const lastStitch = stitchIds[stitchIds.length - 1];
+    const baseStitch = result[firstStitch];
+    if (lastStitch !== firstStitch) {
+      for (const other of Object.values(result)) {
+        for (const [k, v] of Object.entries(other.inputs)) {
+          if (Array.isArray(v) && String(v[0]) === lastStitch)
+            other.inputs[k] = [firstStitch, v[1]];
+        }
       }
-      const stitchId = `cm-stitch-${index + 1}`;
+      for (const id of stitchIds.slice(1)) delete result[id];
+    }
+    baseStitch.inputs.image1 = [allIds[0], 0];
+    if (allIds.length > 1) {
+      baseStitch.inputs.image2 = [allIds[1], 0];
+    } else {
+      delete baseStitch.inputs.image2;
+    }
+    let tail = firstStitch;
+    for (let i = 2; i < allIds.length; i++) {
+      const stitchId = `cm-stitch-${i}`;
       for (const other of Object.values(result)) {
         for (const [k, v] of Object.entries(other.inputs)) {
           if (Array.isArray(v) && String(v[0]) === tail) other.inputs[k] = [stitchId, v[1]];
@@ -1136,33 +1236,28 @@ export function addImages(graph: Workflow, images: string[]): Workflow {
       }
       result[stitchId] = {
         class_type: 'ImageStitch',
-        inputs: { ...node.inputs, image1: [tail, 0], image2: [loadId, 0] },
+        inputs: { ...baseStitch.inputs, image1: [tail, 0], image2: [allIds[i], 0] },
       };
       tail = stitchId;
+    }
+  } else {
+    const { prefix, start } = referenceSlotSpec(anchor.mode);
+    const pattern = new RegExp(`^${prefix.replace('.', '\\.')}(\\d+)$`);
+    const target = result[anchor.targetId];
+    for (const key of Object.keys(target.inputs)) {
+      if (pattern.test(key)) delete target.inputs[key];
+    }
+    allIds.forEach((loadId, index) => {
+      target.inputs[`${prefix}${start + index}`] = [loadId, 0];
     });
-    return result;
   }
-  const prefix =
-    anchor.mode === 'qwen'
-      ? 'images.image_'
-      : anchor.mode === 'qwen_plus'
-        ? 'image'
-        : 'ref_images.ref_image_';
-  const target = result[anchor.targetId];
-  const existing = Object.keys(target.inputs)
-    .filter((k) => k.startsWith(prefix))
-    .map((k) => Number(k.slice(prefix.length)))
-    .filter(Number.isFinite);
-  let next = (existing.length ? Math.max(...existing) : 0) + 1;
-  extra.forEach((image, index) => {
-    const loadId = `cm-image-${index + 1}`;
-    result[loadId] = {
-      class_type: 'LoadImage',
-      inputs: { image },
-      _meta: { title: `참조 이미지 ${index + 2}` },
-    };
-    target.inputs[`${prefix}${next++}`] = [loadId, 0];
-  });
+
+  for (const id of dropped) {
+    const stillUsed = Object.values(result).some((node) =>
+      Object.values(node.inputs).some((v) => Array.isArray(v) && String(v[0]) === id),
+    );
+    if (!stillUsed) delete result[id];
+  }
   return result;
 }
 

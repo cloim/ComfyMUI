@@ -192,6 +192,29 @@ export function completedJobPatch(item: HistoryItem, video?: true): Partial<Job>
   }
 }
 
+export async function importImageFromUrl(url: string, signal?: AbortSignal): Promise<File> {
+  const response = await fetch('/api/import-image-url', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url }),
+    signal,
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(
+      body?.error?.message || `링크에서 이미지를 불러오지 못했어요 (HTTP ${response.status})`,
+    );
+  }
+  const contentType = (response.headers.get('content-type') || 'image/png')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+  const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[contentType];
+  if (!ext) throw new Error('지원하지 않는 이미지 형식이에요 (JPG, PNG, WebP 지원)');
+  const blob = await response.blob();
+  return new File([blob], `imported.${ext}`, { type: contentType });
+}
+
 export async function uploadImage(
   base: string,
   file: File,
