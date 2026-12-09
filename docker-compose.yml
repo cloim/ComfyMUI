@@ -55,6 +55,9 @@ services:
       - COMFY_OUTPUT_DIR=/comfy-data/output
       - STATE_DB=/data/comfymui.db
       - THUMB_CACHE_DIR=/data/thumbnails
+      - GOOGLE_PHOTOS_CLIENT_ID=${GOOGLE_PHOTOS_CLIENT_ID:-}
+      - GOOGLE_PHOTOS_CLIENT_SECRET=${GOOGLE_PHOTOS_CLIENT_SECRET:-}
+      - GOOGLE_PHOTOS_REDIRECT_URI=${GOOGLE_PHOTOS_REDIRECT_URI:-}
     volumes:
       # Named volume for ComfyMUI persistence (SQLite state DB & thumbnail cache)
       - comfymui-data:/data
