@@ -69,11 +69,41 @@ function ConnectionBadge({ state, className }: { state: string; className: strin
 function Shell() {
   const location = useLocation();
   const page = nav.find((n) => n.path === location.pathname);
-  const { connectionState, online, notice, active } = useStudio();
+  const { connectionState, online, notice, active, notify } = useStudio();
   const { error: storageError } = useDatabaseStatus();
   const pwa = usePwa();
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [headerSlot, setHeaderSlot] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const shared = params.get('shared');
+    if (!shared) return;
+    if (shared === 'ok') {
+      const saved = Number(params.get('saved') || 0);
+      const skipped = Number(params.get('skipped') || 0);
+      if (saved > 0) {
+        notify(
+          skipped > 0
+            ? `레퍼런스 보관함에 ${saved}장 저장했어요 (중복 ${skipped}장 건너뜀)`
+            : `레퍼런스 보관함에 ${saved}장 저장했어요`,
+        );
+      } else if (skipped > 0) {
+        notify('이미 레퍼런스 보관함에 저장된 이미지예요');
+      }
+    } else if (shared === 'error') {
+      notify(params.get('message') || '공유된 이미지를 보관함에 저장하지 못했어요');
+    }
+    params.delete('shared');
+    params.delete('saved');
+    params.delete('skipped');
+    params.delete('message');
+    const nextSearch = params.toString();
+    window.history.replaceState(
+      null,
+      '',
+      `${location.pathname}${nextSearch ? `?${nextSearch}` : ''}${location.hash}`,
+    );
+  }, [location.hash, location.pathname, location.search, notify]);
   useEffect(() => {
     const viewport = window.visualViewport;
     let baseWidth = window.innerWidth;

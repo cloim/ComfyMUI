@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <title>ComfyMUI 레퍼런스 클리퍼</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <img src="icon.png" alt="" class="logo" />
+        <div>
+          <h1>ComfyMUI 클리퍼</h1>
+          <p id="statusText" class="subtitle">연결 확인 중...</p>
+        </div>
+      </div>
+      <button id="toggleSettingsBtn" type="button" class="btn-ghost">연결 설정</button>
+    </header>
+
+    <section id="settingsPanel" class="card hidden">
+      <label class="field-group">
+        <span>확장 설정 JSON 붙여넣기 (ComfyMUI 설정 &gt; 연결에서 복사)</span>
+        <textarea
+          id="bundleInput"
+          rows="2"
+          placeholder='{"serverUrl":"https://...","token":"cmref_..."}'
+        ></textarea>
+      </label>
+      <label class="field-group">
+        <span>서버 주소</span>
+        <input id="serverUrlInput" type="url" placeholder="https://hl-desktop.tailafc36b.ts.net:8189" />
+      </label>
+      <label class="field-group">
+        <span>연결 토큰</span>
+        <input id="tokenInput" type="password" placeholder="cmref_..." />
+      </label>
+      <div class="row">
+        <button id="saveSettingsBtn" type="button" class="btn-primary">저장하고 연결 확인</button>
+      </div>
+      <p id="settingsMsg" class="msg hidden"></p>
+    </section>
+
+    <section id="clipperPanel" class="clipper">
+      <div class="controls">
+        <label class="collection-field">
+          <span>컬렉션</span>
+          <input id="collectionInput" type="text" placeholder="Instagram" maxlength="40" />
+        </label>
+        <div class="row-compact">
+          <button id="rescanBtn" type="button" class="btn-secondary">다시 스캔</button>
+          <button id="selectAllBtn" type="button" class="btn-secondary">전체 선택</button>
+        </div>
+      </div>
+
+      <p class="hint">
+        Instagram 북마크 페이지를 아래로 스크롤한 뒤 <strong>다시 스캔</strong>을 누르면 더 많은
+        사진을 한 번에 보낼 수 있어요. 중복 사진은 자동 건너뜁니다.
+      </p>
+
+      <div id="grid" class="grid"></div>
+      <div id="emptyState" class="empty hidden">
+        현재 페이지에서 저장할 만한 이미지를 찾지 못했어요. 페이지를 스크롤한 뒤 다시 스캔하거나,
+        원하는 이미지를 우클릭해 저장해 보세요.
+      </div>
+      <p id="actionMsg" class="msg hidden"></p>
+    </section>
+
+    <footer class="footer">
+      <button id="sendBtn" type="button" class="btn-primary full" disabled>
+        선택한 이미지 보내기 (0장)
+      </button>
+    </footer>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

@@ -30,8 +30,82 @@ self.addEventListener('activate', event => event.waitUntil(
 
 self.addEventListener('message', event => { if (event.data?.type === 'SKIP_WAITING') self.skipWaiting(); });
 
+async function handleShareTarget(request) {
+  try {
+    const formData = await request.formData();
+    const files = formData
+      .getAll('images')
+      .filter((entry) => entry && typeof entry === 'object' && 'arrayBuffer' in entry && entry.size > 0);
+    const title = String(formData.get('title') || '').trim();
+    const sharedUrl = String(formData.get('url') || '').trim();
+    const sharedText = String(formData.get('text') || '').trim();
+    let saved = 0;
+    let skipped = 0;
+
+    if (files.length > 0) {
+      for (const file of files) {
+        const params = new URLSearchParams({ collection: '모바일 공유' });
+        const name = (file.name || title || '').replace(/\.[^.]+$/, '').trim();
+        if (name) params.set('title', name);
+        const res = await fetch(`/api/references?${params}`, {
+          method: 'POST',
+          headers: { 'Content-Type': file.type || 'application/octet-stream' },
+          body: file,
+        });
+        if (res.ok) {
+          const body = await res.json().catch(() => ({}));
+          if (body.deduplicated) skipped += 1;
+          else saved += 1;
+        }
+      }
+      return Response.redirect(
+        `/create?shared=ok&saved=${saved}&skipped=${skipped}`,
+        303,
+      );
+    }
+
+    const linkSource = sharedUrl || sharedText;
+    if (linkSource) {
+      const res = await fetch('/api/references', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: linkSource, title, collection: '모바일 공유' }),
+      });
+      if (res.ok) {
+        const body = await res.json().catch(() => ({}));
+        return Response.redirect(
+          `/create?shared=ok&saved=${body.deduplicated ? 0 : 1}&skipped=${body.deduplicated ? 1 : 0}`,
+          303,
+        );
+      }
+      const err = await res.json().catch(() => ({}));
+      const msg = encodeURIComponent(err?.error?.message || '공유된 링크에서 이미지를 가져오지 못했어요');
+      return Response.redirect(`/create?shared=error&message=${msg}`, 303);
+    }
+
+    return Response.redirect(
+      `/create?shared=error&message=${encodeURIComponent('공유된 이미지나 링크를 찾지 못했어요')}`,
+      303,
+    );
+  } catch {
+    return Response.redirect(
+      `/create?shared=error&message=${encodeURIComponent('공유 이미지를 저장하는 중 오류가 발생했어요')}`,
+      303,
+    );
+  }
+}
+
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
+  if (
+    event.request.method === 'POST' &&
+    url.origin === self.location.origin &&
+    url.pathname === '/share-target'
+  ) {
+    event.respondWith(handleShareTarget(event.request));
+    return;
+  }
+
   const isThumb = url.pathname === '/comfy/thumb' || url.pathname === '/comfy-thumb';
 
   // Only bundled app resources and thumbnails enter the cache. API traffic and raw generated images never do.

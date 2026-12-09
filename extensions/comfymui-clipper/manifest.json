@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "ComfyMUI 레퍼런스 클리퍼",
+  "version": "1.0.0",
+  "description": "Instagram 북마크·웹 이미지를 1클릭으로 ComfyMUI 레퍼런스 보관함에 저장합니다.",
+  "permissions": ["activeTab", "contextMenus", "storage", "scripting"],
+  "host_permissions": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
+  "icons": {
+    "128": "icon.png"
+  },
+  "action": {
+    "default_title": "ComfyMUI 레퍼런스 클리퍼",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "128": "icon.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  }
+}
