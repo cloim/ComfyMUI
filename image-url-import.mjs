@@ -584,6 +584,10 @@ const PINTEREST_PRIVATE_ERROR =
 
 // Resolves a Pinterest share link (pin.it / pinterest.* / i.pinimg.com) or direct image URL
 // into verified JPG/PNG/WebP bytes.
+/**
+ * @param {string} rawInput
+ * @param {{ fetchImpl?: typeof fetch, lookup?: typeof dnsLookup, signal?: AbortSignal, pinterestCookie?: string }} [options]
+ */
 export async function importImageFromUrl(
   rawInput,
   { fetchImpl = fetch, lookup = dnsLookup, signal, pinterestCookie } = {},

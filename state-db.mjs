@@ -32,6 +32,22 @@ export function openStateDb(file) {
       last_modified INTEGER NOT NULL,
       created_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS reference_images (
+      id TEXT PRIMARY KEY,
+      hash TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT '',
+      collection TEXT NOT NULL DEFAULT '기본',
+      source_url TEXT NOT NULL DEFAULT '',
+      source_site TEXT NOT NULL DEFAULT '',
+      mime TEXT NOT NULL,
+      width INTEGER NOT NULL,
+      height INTEGER NOT NULL,
+      data BLOB NOT NULL,
+      thumb BLOB NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ref_created ON reference_images(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_ref_hash ON reference_images(hash);
   `);
   // Older installations have no revision column. Adding it preserves every value.
   if (
@@ -75,6 +91,61 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   FROM attachments
  WHERE id = ?`,
   );
+  const findRefByHash = db.prepare(
+    `SELECT id, title, collection, source_url, source_site, mime, width, height, created_at
+  FROM reference_images
+ WHERE hash = ?
+ LIMIT 1`,
+  );
+  const findRefById = db.prepare(
+    `SELECT id, title, collection, source_url, source_site, mime, width, height, created_at
+  FROM reference_images
+ WHERE id = ?`,
+  );
+  const insertRef = db.prepare(
+    `INSERT INTO reference_images (id, hash, title, collection, source_url, source_site, mime, width, height, data, thumb, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const selectRefImage = db.prepare(
+    `SELECT title, mime, data
+  FROM reference_images
+ WHERE id = ?`,
+  );
+  const selectRefThumb = db.prepare(
+    `SELECT title, thumb
+  FROM reference_images
+ WHERE id = ?`,
+  );
+  const updateRefMeta = db.prepare(
+    `UPDATE reference_images
+   SET title = ?, collection = ?
+ WHERE id = ?`,
+  );
+  const deleteRefById = db.prepare(
+    `DELETE FROM reference_images
+ WHERE id = ?`,
+  );
+  const listRefCollections = db.prepare(
+    `SELECT collection AS name, COUNT(*) AS count
+  FROM reference_images
+ GROUP BY collection
+ ORDER BY count DESC, collection ASC`,
+  );
+  const countAllRefs = db.prepare(`SELECT COUNT(*) AS total FROM reference_images`);
+  const formatRefRow = (row) =>
+    row
+      ? {
+          id: row.id,
+          title: row.title,
+          collection: row.collection,
+          sourceUrl: row.source_url,
+          sourceSite: row.source_site,
+          mime: row.mime,
+          width: row.width,
+          height: row.height,
+          createdAt: row.created_at,
+        }
+      : null;
   const metadata = (key, fallback) => {
     try {
       return JSON.parse(getMeta.get(key)?.value ?? 'null') ?? fallback;
@@ -136,6 +207,106 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     },
     attachment(id) {
       return selectAttachment.get(id);
+    },
+    addReference(entry) {
+      const existing = findRefByHash.get(entry.hash);
+      if (existing) {
+        return { item: formatRefRow(existing), deduplicated: true };
+      }
+      const id = randomUUID();
+      const createdAt = Date.now();
+      insertRef.run(
+        id,
+        entry.hash,
+        entry.title,
+        entry.collection,
+        entry.sourceUrl,
+        entry.sourceSite,
+        entry.mime,
+        entry.width,
+        entry.height,
+        entry.data,
+        entry.thumb,
+        createdAt,
+      );
+      return {
+        item: {
+          id,
+          title: entry.title,
+          collection: entry.collection,
+          sourceUrl: entry.sourceUrl,
+          sourceSite: entry.sourceSite,
+          mime: entry.mime,
+          width: entry.width,
+          height: entry.height,
+          createdAt,
+        },
+        deduplicated: false,
+      };
+    },
+    listReferences({ collection = '', query = '', limit = 60, offset = 0 } = {}) {
+      const clauses = [];
+      const params = [];
+      if (collection) {
+        clauses.push('collection = ?');
+        params.push(collection);
+      }
+      if (query) {
+        clauses.push('(title LIKE ? OR collection LIKE ? OR source_site LIKE ? OR source_url LIKE ?)');
+        const like = `%${query}%`;
+        params.push(like, like, like, like);
+      }
+      const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+      const rows = db
+        .prepare(
+          `SELECT id, title, collection, source_url, source_site, mime, width, height, created_at
+  FROM reference_images
+ ${where}
+ ORDER BY created_at DESC
+ LIMIT ? OFFSET ?`,
+        )
+        .all(...params, limit, offset);
+      const countRow = db
+        .prepare(`SELECT COUNT(*) AS total FROM reference_images ${where}`)
+        .get(...params);
+      const collections = listRefCollections.all().map((row) => ({
+        name: String(row.name),
+        count: Number(row.count),
+      }));
+      return {
+        items: rows.map(formatRefRow),
+        total: Number(countRow?.total || 0),
+        collections,
+      };
+    },
+    referenceStats() {
+      const total = Number(countAllRefs.get()?.total || 0);
+      const collections = listRefCollections.all().map((row) => ({
+        name: String(row.name),
+        count: Number(row.count),
+      }));
+      return { total, collections };
+    },
+    referenceImage(id) {
+      return selectRefImage.get(id) || null;
+    },
+    referenceThumb(id) {
+      return selectRefThumb.get(id) || null;
+    },
+    updateReference(id, patch) {
+      const existing = findRefById.get(id);
+      if (!existing) return null;
+      const title = patch.title !== undefined ? String(patch.title).trim().slice(0, 160) : existing.title;
+      const collection =
+        patch.collection !== undefined
+          ? String(patch.collection).trim().slice(0, 40) || '기본'
+          : existing.collection;
+      updateRefMeta.run(title, collection, id);
+      return formatRefRow({ ...existing, title, collection });
+    },
+    deleteReference(id) {
+      const result = deleteRefById.run(id);
+      return Number(result?.changes || 0) > 0;
     },
     // { key: { value, updatedAt } }
     entries() {
@@ -341,7 +512,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       putMeta.run(key, String(value));
     },
     reset() {
-      db.exec('DELETE FROM state; DELETE FROM meta; DELETE FROM attachments;');
+      db.exec('DELETE FROM state; DELETE FROM meta; DELETE FROM attachments; DELETE FROM reference_images;');
       putMeta.run('state-epoch', randomUUID());
       putMeta.run('state-version', '0');
     },

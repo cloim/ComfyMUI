@@ -14,6 +14,8 @@ import { useStudioSelector } from '../studio';
 import { usePwa } from '../pwa';
 import { SyncConflicts } from '../components/SyncConflicts';
 import { AiSettingsSection } from '../components/AiSettingsSection';
+import { ReferenceClipperSettingsSection } from '../components/ReferenceClipperSettingsSection';
+import { GooglePhotosSettingsSection } from '../components/GooglePhotosSettingsSection';
 import { Section, Spinner, Status, FieldError } from '../components/ui';
 
 type SettingsCategory = 'connection' | 'ai' | 'app';
@@ -208,6 +210,8 @@ export default function Settings() {
                 </div>
               </div>
             </Section>
+            <ReferenceClipperSettingsSection />
+            <GooglePhotosSettingsSection />
           </>
         )}
 

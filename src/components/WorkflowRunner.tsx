@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  Bookmark,
   ChevronDown,
   ChevronUp,
   Link2,
@@ -59,6 +60,7 @@ import {
 } from '../workflow-runner';
 import {
   Field,
+  GoogleLogoIcon,
   IconButton,
   Modal,
   Numeric,
@@ -71,6 +73,8 @@ import {
 import { DraftInput, DraftTextarea } from './DraftField';
 import { HeaderActions } from './HeaderActions';
 import { ImageViewer } from './ImageViewer';
+import { ReferencePickerModal } from './ReferencePickerModal';
+import { GooglePhotosPickerModal } from './GooglePhotosPickerModal';
 
 export function WorkflowRunner() {
   const {
@@ -400,6 +404,7 @@ export function WorkflowRunner() {
       onUpload={(index, file) => void uploadExtraImage(index, file)}
       onImportUrl={(index, url) => importExtraImageUrl(index, url)}
       onAddFromUrl={(url) => addExtraImageFromUrl(url)}
+      onAddFromFiles={(files) => addExtraImagesFromFiles(files)}
     />
   );
 
@@ -606,6 +611,29 @@ export function WorkflowRunner() {
         images: [...(current.images || []), name],
       }));
       return true;
+    } catch (error) {
+      notify((error as Error).message);
+      return false;
+    } finally {
+      setUploading('');
+    }
+  }
+  async function addExtraImagesFromFiles(files: File[]) {
+    if (!files.length) return false;
+    setUploading('extra-image-add');
+    try {
+      const uploadedNames: string[] = [];
+      for (const file of files) {
+        const image = await uploadImage(base, file, 'workflow', newId());
+        uploadedNames.push(image.subfolder ? `${image.subfolder}/${image.filename}` : image.filename);
+      }
+      if (uploadedNames.length) {
+        update((current) => ({
+          ...current,
+          images: [...(current.images || []), ...uploadedNames].slice(0, 10),
+        }));
+      }
+      return uploadedNames.length > 0;
     } catch (error) {
       notify((error as Error).message);
       return false;
@@ -1162,6 +1190,7 @@ function ExtraImages({
   onUpload,
   onImportUrl,
   onAddFromUrl,
+  onAddFromFiles,
 }: {
   base: string;
   startIndex: number;
@@ -1172,9 +1201,12 @@ function ExtraImages({
   onUpload: (index: number, file: File | undefined) => void;
   onImportUrl: (index: number, url: string) => Promise<boolean>;
   onAddFromUrl: (url: string) => Promise<boolean>;
+  onAddFromFiles: (files: File[]) => Promise<boolean>;
 }) {
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkText, setLinkText] = useState('');
+  const [referenceOpen, setReferenceOpen] = useState(false);
+  const [googlePhotosOpen, setGooglePhotosOpen] = useState(false);
   const adding = uploading === 'extra-image-add';
   async function submitLink(e: React.FormEvent) {
     e.preventDefault();
@@ -1238,6 +1270,24 @@ function ExtraImages({
           <Link2 size={14} aria-hidden="true" />
           링크로 추가
         </button>
+        <button
+          type="button"
+          className="btn-secondary flex items-center gap-1.5"
+          disabled={images.length >= 10 || adding}
+          onClick={() => setReferenceOpen(true)}
+        >
+          <Bookmark size={14} aria-hidden="true" />
+          보관함에서 추가
+        </button>
+        <button
+          type="button"
+          className="btn-secondary flex items-center gap-1.5"
+          disabled={images.length >= 10 || adding}
+          onClick={() => setGooglePhotosOpen(true)}
+        >
+          <GoogleLogoIcon size={14} aria-hidden="true" />
+          Google 포토에서 추가
+        </button>
       </div>
       {linkOpen && (
         <form
@@ -1264,6 +1314,21 @@ function ExtraImages({
           </button>
         </form>
       )}
+      <ReferencePickerModal
+        open={referenceOpen}
+        onClose={() => setReferenceOpen(false)}
+        multiAdd
+        remainingSlots={Math.max(0, 10 - images.length)}
+        title="레퍼런스 보관함에서 추가"
+        onSelectFile={(file) => onAddFromFiles([file])}
+      />
+      <GooglePhotosPickerModal
+        open={googlePhotosOpen}
+        onClose={() => setGooglePhotosOpen(false)}
+        maxItems={Math.max(1, 10 - images.length)}
+        title="Google 포토에서 참조 이미지 추가"
+        onSelectFiles={(files) => onAddFromFiles(files)}
+      />
     </div>
   );
 }
@@ -1303,7 +1368,10 @@ function ImagePicker({
   const [viewerOpen, setViewerOpen] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkText, setLinkText] = useState('');
+  const [referenceOpen, setReferenceOpen] = useState(false);
+  const [googlePhotosOpen, setGooglePhotosOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const src = value ? imageUrl(base, imageRef(value)) : '';
   async function submitLink(e: React.FormEvent) {
     e.preventDefault();
@@ -1401,36 +1469,53 @@ function ImagePicker({
             {value || '사진 선택·드래그·붙여넣기(Ctrl+V)'}
           </span>
           <div className="flex flex-wrap items-center gap-1.5">
-            <label
-              className={`btn-secondary flex shrink-0 cursor-pointer items-center gap-1.5 ${uploading ? 'opacity-60' : ''}`}
-            >
-              {uploading ? <Spinner /> : <Upload size={14} />}
-              {value ? '사진 바꾸기' : '사진 고르기'}
-              <input
-                type="file"
-                aria-label={`${label} 선택`}
-                accept="image/jpeg,image/png,image/webp"
-                className="sr-only"
-                disabled={uploading}
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  e.target.value = '';
-                  onUpload(file);
-                }}
-              />
-            </label>
+            <input
+              ref={fileInputRef}
+              type="file"
+              aria-label={`${label} 선택`}
+              accept="image/jpeg,image/png,image/webp"
+              className="sr-only"
+              disabled={uploading}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                onUpload(file);
+              }}
+            />
+            <IconButton
+              icon={Upload}
+              label={value ? `${label} 사진 바꾸기` : `${label} 사진 고르기`}
+              busy={uploading}
+              disabled={uploading}
+              onClick={() => fileInputRef.current?.click()}
+              className="border border-line bg-white hover:bg-white/80"
+            />
             {onImportUrl && (
-              <button
-                type="button"
-                className="btn-secondary flex shrink-0 items-center gap-1.5"
-                aria-label={`${label} 링크로 불러오기`}
-                aria-expanded={linkOpen}
-                disabled={uploading}
-                onClick={() => setLinkOpen((v) => !v)}
-              >
-                <Link2 size={14} aria-hidden="true" />
-                링크
-              </button>
+              <>
+                <IconButton
+                  icon={Link2}
+                  label={`${label} 링크로 불러오기`}
+                  pressed={linkOpen}
+                  expanded={linkOpen}
+                  disabled={uploading}
+                  onClick={() => setLinkOpen((v) => !v)}
+                  className={linkOpen ? '' : 'border border-line bg-white hover:bg-white/80'}
+                />
+                <IconButton
+                  icon={Bookmark}
+                  label={`${label} 보관함에서 선택`}
+                  disabled={uploading}
+                  onClick={() => setReferenceOpen(true)}
+                  className="border border-line bg-white hover:bg-white/80"
+                />
+                <IconButton
+                  icon={GoogleLogoIcon}
+                  label={`${label} Google 포토에서 선택`}
+                  disabled={uploading}
+                  onClick={() => setGooglePhotosOpen(true)}
+                  className="border border-line bg-white hover:bg-white/80"
+                />
+              </>
             )}
           </div>
         </div>
@@ -1459,6 +1544,30 @@ function ImagePicker({
       )}
       {src && (
         <ImageViewer src={src} alt={label} open={viewerOpen} onClose={() => setViewerOpen(false)} />
+      )}
+      {onImportUrl && (
+        <>
+          <ReferencePickerModal
+            open={referenceOpen}
+            onClose={() => setReferenceOpen(false)}
+            title={`${label} — 레퍼런스 보관함에서 선택`}
+            onSelectFile={async (file) => {
+              onUpload(file);
+              return true;
+            }}
+          />
+          <GooglePhotosPickerModal
+            open={googlePhotosOpen}
+            onClose={() => setGooglePhotosOpen(false)}
+            maxItems={1}
+            title={`${label} — Google 포토에서 선택`}
+            onSelectFiles={async (files) => {
+              if (!files[0]) return false;
+              onUpload(files[0]);
+              return true;
+            }}
+          />
+        </>
       )}
     </div>
   );

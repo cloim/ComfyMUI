@@ -2,11 +2,13 @@ import express from 'express';
 import sharp from 'sharp';
 import { randomUUID } from 'node:crypto';
 import { STATE_KEY } from './state-db.mjs';
+import { referencesApi } from './references.mjs';
+import { googlePhotosApi } from './google-photos.mjs';
 
 // Routes the shared state server (STATE_URL) answers for every app server: saved state,
-// attachments, the ComfyUI output history and its thumbnails.
+// attachments, reference library, Google Photos OAuth/API, output history and thumbnails.
 export const SHARED_API_PATH =
-  /^\/(?:api\/(?:state|attachments|gallery|outputs)|comfy\/thumb|comfy-thumb)(?:[/?]|$)/;
+  /^\/(?:api\/(?:state|attachments|gallery|outputs|references|google-photos)|comfy\/thumb|comfy-thumb)(?:[/?]|$)/;
 
 export function sameStateOrigin(req) {
   if (!req.headers.origin) return true;
@@ -27,13 +29,29 @@ export function stateApiMiddleware(api) {
   app.disable('x-powered-by');
   app.use(api);
   return (req, res, next) => {
-    if (!/^\/api\/(?:state|attachments)(?:[/?]|$)/i.test(req.url || '')) return next();
+    if (!/^\/api\/(?:state|attachments|references|google-photos)(?:[/?]|$)/i.test(req.url || ''))
+      return next();
     app(req, res);
   };
 }
 
-export function stateApi(db, { upstream, sameOrigin, testReset = false }) {
+/**
+ * @param {ReturnType<import('./state-db.mjs').openStateDb>} db
+ * @param {{ upstream?: string, sameOrigin: (req: any) => boolean, testReset?: boolean, googlePhotosFetch?: typeof fetch, referenceFetch?: typeof fetch, referenceLookup?: any, env?: Record<string, string | undefined> }} options
+ */
+export function stateApi(
+  db,
+  { upstream, sameOrigin, testReset = false, googlePhotosFetch, referenceFetch, referenceLookup, env },
+) {
   const router = express.Router();
+  const references = referencesApi(db, {
+    sameOrigin,
+    fetchImpl: referenceFetch,
+    lookup: referenceLookup,
+  });
+  const googlePhotos = googlePhotosApi(db, { sameOrigin, fetchImpl: googlePhotosFetch, env });
+  router.use(references);
+  router.use(googlePhotos);
   const clients = new Set();
   const snapshot = () => ({ entries: db.entries(), full: true, ...db.syncMetadata() });
   const send = (response, entries) =>
@@ -214,6 +232,7 @@ export function stateApi(db, { upstream, sameOrigin, testReset = false }) {
   router.use((error, _req, res, _next) =>
     res.status(error.status || 400).json({ error: { message: error.message } }),
   );
+  router.googlePhotos = googlePhotos.client;
   router.close = () => {
     for (const client of clients) client.end();
     clients.clear();
