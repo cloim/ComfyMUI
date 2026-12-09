@@ -122,6 +122,13 @@ export async function deleteReference(id: string): Promise<void> {
   await refJson(`/api/references/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
+export async function deleteReferences(ids: string[]): Promise<{ deleted: number }> {
+  return refJson('/api/references/bulk-delete', {
+    method: 'POST',
+    body: JSON.stringify({ ids }),
+  });
+}
+
 export async function downloadReferenceFile(
   item: Pick<ReferenceItem, 'id' | 'title' | 'mime'>,
   signal?: AbortSignal,

@@ -334,6 +334,27 @@ export function referencesApi(db, { sameOrigin, fetchImpl, lookup } = {}) {
     },
   );
 
+  router.post(
+    '/api/references/bulk-delete',
+    requireAppOrToken,
+    express.json({ limit: '64kb' }),
+    (req, res) => {
+      const raw = req.body?.ids;
+      if (!Array.isArray(raw)) {
+        return res.status(400).json({ error: { message: '삭제할 이미지 목록을 선택해 주세요' } });
+      }
+      const ids = Array.from(
+        new Set(raw.map((id) => (typeof id === 'string' ? id.trim() : '')).filter(Boolean)),
+      ).slice(0, 500);
+      if (!ids.length) {
+        return res.status(400).json({ error: { message: '삭제할 이미지가 없어요' } });
+      }
+      const deleted = db.deleteReferences(ids);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ deleted });
+    },
+  );
+
   router.delete('/api/references/:id', requireAppOrToken, (req, res) => {
     const ok = db.deleteReference(req.params.id);
     if (!ok) {

@@ -204,6 +204,26 @@ describe('Reference library and clipper API', () => {
     });
     expect(delRes.status).toBe(200);
 
+    // 6b. Bulk delete
+    const urlJson = await urlRes.json();
+    const bulkBadRes = await fetch(`${srv.base}/api/references/bulk-delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: [] }),
+    });
+    expect(bulkBadRes.status).toBe(400);
+
+    const bulkRes = await fetch(`${srv.base}/api/references/bulk-delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: [urlJson.item.id, 'nonexistent-id'] }),
+    });
+    expect(bulkRes.status).toBe(200);
+    expect(await bulkRes.json()).toEqual({ deleted: 1 });
+
+    const afterBulkList = await (await fetch(`${srv.base}/api/references`)).json();
+    expect(afterBulkList.total).toBe(0);
+
     // 7. Rotating token invalidates the old token immediately
     const rotated = await (
       await fetch(`${srv.base}/api/references/token/rotate`, { method: 'POST' })

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   Bookmark,
   Check,
+  CheckSquare,
   Link2,
   RefreshCw,
   Search,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import {
   deleteReference,
+  deleteReferences,
   downloadReferenceFile,
   fetchReferences,
   referenceThumbUrl,
@@ -27,13 +29,17 @@ export function ReferencePickerModal({
   open,
   onClose,
   onSelectFile,
+  onChanged,
+  mode = 'pick',
   multiAdd = false,
   remainingSlots,
-  title = '레퍼런스 보관함에서 선택',
+  title = mode === 'manage' ? '레퍼런스 보관함 관리' : '레퍼런스 보관함에서 선택',
 }: {
   open: boolean;
   onClose: () => void;
-  onSelectFile: (file: File) => Promise<boolean>;
+  onSelectFile?: (file: File) => Promise<boolean>;
+  onChanged?: () => void;
+  mode?: 'pick' | 'manage';
   multiAdd?: boolean;
   remainingSlots?: number;
   title?: string;
@@ -51,7 +57,11 @@ export function ReferencePickerModal({
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState('');
   const [selectingId, setSelectingId] = useState('');
-  const [deletingId, setDeletingId] = useState('');
+  const [deleting, setDeleting] = useState(false);
+  const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
+  const [selectMode, setSelectMode] = useState(mode === 'manage');
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [pendingDeleteIds, setPendingDeleteIds] = useState<string[]>([]);
   const [addedIds, setAddedIds] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState('');
 
@@ -83,7 +93,11 @@ export function ReferencePickerModal({
   useEffect(() => {
     if (!open) {
       setSelectingId('');
-      setDeletingId('');
+      setDeleting(false);
+      setDeletingIds(new Set());
+      setSelectMode(mode === 'manage');
+      setSelectedIds(new Set());
+      setPendingDeleteIds([]);
       setAddedIds(new Set());
       setLinkOpen(false);
       setLinkUrl('');
@@ -91,7 +105,7 @@ export function ReferencePickerModal({
       return;
     }
     void load({ collection: selectedCollection, query: activeQuery });
-  }, [open, selectedCollection, activeQuery, load]);
+  }, [open, selectedCollection, activeQuery, load, mode]);
 
   function handleSearchSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -115,6 +129,7 @@ export function ReferencePickerModal({
         });
       }
       await load({ collection: selectedCollection, query: activeQuery });
+      onChanged?.();
     } catch (err) {
       setError((err as Error).message || '보관함에 이미지를 저장하지 못했어요');
     } finally {
@@ -136,6 +151,7 @@ export function ReferencePickerModal({
       setLinkUrl('');
       setLinkOpen(false);
       await load({ collection: selectedCollection, query: activeQuery });
+      onChanged?.();
     } catch (err) {
       setError((err as Error).message || '링크 이미지를 보관함에 저장하지 못했어요');
     } finally {
@@ -156,7 +172,16 @@ export function ReferencePickerModal({
   }
 
   async function handlePick(item: ReferenceItem) {
-    if (selectingId || deletingId) return;
+    if (selectMode) {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(item.id)) next.delete(item.id);
+        else next.add(item.id);
+        return next;
+      });
+      return;
+    }
+    if (!onSelectFile || selectingId || deleting) return;
     if (multiAdd && remainingSlots !== undefined && remainingSlots <= 0) return;
     setSelectingId(item.id);
     setError('');
@@ -177,31 +202,62 @@ export function ReferencePickerModal({
     }
   }
 
-  async function handleDelete(e: React.MouseEvent, item: ReferenceItem) {
-    e.stopPropagation();
-    if (deletingId || selectingId) return;
-    setDeletingId(item.id);
+  function requestDelete(ids: string[]) {
+    if (!ids.length || deleting || selectingId) return;
+    setError('');
+    setPendingDeleteIds(ids);
+  }
+
+  async function confirmDelete() {
+    if (!pendingDeleteIds.length || deleting) return;
+    const idsToDelete = [...pendingDeleteIds];
+    const idSet = new Set(idsToDelete);
+    setDeleting(true);
+    setDeletingIds(idSet);
     setError('');
     try {
-      await deleteReference(item.id);
-      setItems((prev) => prev.filter((candidate) => candidate.id !== item.id));
-      setTotal((prev) => Math.max(0, prev - 1));
+      if (idsToDelete.length === 1) {
+        await deleteReference(idsToDelete[0]);
+      } else {
+        await deleteReferences(idsToDelete);
+      }
+      const deletedItems = items.filter((item) => idSet.has(item.id));
+      const collectionCounts = new Map<string, number>();
+      for (const item of deletedItems) {
+        collectionCounts.set(item.collection, (collectionCounts.get(item.collection) || 0) + 1);
+      }
+      setItems((prev) => prev.filter((candidate) => !idSet.has(candidate.id)));
+      setTotal((prev) => Math.max(0, prev - deletedItems.length));
       setCollections((prev) =>
         prev
-          .map((col) =>
-            col.name === item.collection ? { ...col, count: Math.max(0, col.count - 1) } : col,
-          )
+          .map((col) => ({
+            ...col,
+            count: Math.max(0, col.count - (collectionCounts.get(col.name) || 0)),
+          }))
           .filter((col) => col.count > 0),
       );
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of idSet) next.delete(id);
+        return next;
+      });
+      setPendingDeleteIds([]);
+      if (mode !== 'manage' && idsToDelete.length > 1) {
+        setSelectMode(false);
+      }
+      onChanged?.();
     } catch (err) {
       setError((err as Error).message || '삭제하지 못했어요');
     } finally {
-      setDeletingId('');
+      setDeleting(false);
+      setDeletingIds(new Set());
     }
   }
 
-  const limitReached = multiAdd && remainingSlots !== undefined && remainingSlots <= 0;
+  const limitReached =
+    mode === 'pick' && multiAdd && remainingSlots !== undefined && remainingSlots <= 0;
   const hasMore = items.length < total;
+  const allSelected = items.length > 0 && items.every((item) => selectedIds.has(item.id));
 
   return (
     <Modal
@@ -213,11 +269,13 @@ export function ReferencePickerModal({
       footer={
         <div className="flex w-full items-center justify-between gap-2">
           <span className="text-2xs text-muted">
-            {multiAdd
-              ? addedIds.size > 0
-                ? `${addedIds.size}개 추가했어요${remainingSlots !== undefined ? ` · 남은 슬롯 ${remainingSlots}개` : ''}`
-                : '사진을 클릭하면 참조 이미지로 바로 추가돼요 · Ctrl+V로 보관함에 바로 저장'
-              : '사진을 클릭하면 원본을 바로 참조 이미지에 넣어요 · Ctrl+V로 보관함에 추가'}
+            {selectMode
+              ? '삭제할 사진을 선택한 뒤 삭제 버튼을 누르세요'
+              : multiAdd
+                ? addedIds.size > 0
+                  ? `${addedIds.size}개 추가했어요${remainingSlots !== undefined ? ` · 남은 슬롯 ${remainingSlots}개` : ''}`
+                  : '사진을 클릭하면 참조 이미지로 바로 추가돼요 · Ctrl+V로 보관함에 바로 저장'
+                : '사진을 클릭하면 원본을 바로 참조 이미지에 넣어요 · Ctrl+V로 보관함에 추가'}
           </span>
           <button type="button" className="btn-primary" onClick={onClose}>
             닫기
@@ -313,6 +371,26 @@ export function ReferencePickerModal({
               <Link2 size={14} />
               링크 저장
             </button>
+            {items.length > 0 && (
+              <button
+                type="button"
+                aria-pressed={selectMode}
+                disabled={deleting}
+                onClick={() => {
+                  setSelectMode((v) => !v);
+                  setSelectedIds(new Set());
+                  setPendingDeleteIds([]);
+                }}
+                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                  selectMode
+                    ? 'border-ink bg-ink text-lime'
+                    : 'border-line bg-white text-ink hover:bg-paper'
+                }`}
+              >
+                <CheckSquare size={14} />
+                {selectMode ? '선택 완료' : '선택 삭제'}
+              </button>
+            )}
           </div>
           <button
             type="button"
@@ -348,6 +426,70 @@ export function ReferencePickerModal({
               {uploading ? <Spinner /> : '저장'}
             </button>
           </form>
+        )}
+
+        {selectMode && items.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-paper px-3 py-2">
+            <span className="text-xs font-medium text-ink">
+              {selectedIds.size > 0
+                ? `${selectedIds.size}장 선택됨`
+                : '삭제할 이미지를 선택하세요'}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() =>
+                  setSelectedIds(allSelected ? new Set() : new Set(items.map((item) => item.id)))
+                }
+                className="btn-secondary py-1 text-xs"
+              >
+                {allSelected ? '선택 해제' : '전체 선택'}
+              </button>
+              <button
+                type="button"
+                disabled={selectedIds.size === 0 || deleting}
+                onClick={() => requestDelete(Array.from(selectedIds))}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-45"
+              >
+                <Trash2 size={13} />
+                {selectedIds.size > 0 ? `${selectedIds.size}장 삭제` : '삭제'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {pendingDeleteIds.length > 0 && (
+          <div
+            role="alertdialog"
+            aria-label="보관함 이미지 삭제 확인"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5"
+          >
+            <span className="text-xs font-medium text-red-900">
+              {pendingDeleteIds.length === 1
+                ? '이 이미지를 보관함에서 삭제할까요? 삭제 후 되돌릴 수 없어요.'
+                : `선택한 ${pendingDeleteIds.length}개 이미지를 보관함에서 삭제할까요? 삭제 후 되돌릴 수 없어요.`}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setPendingDeleteIds([])}
+                className="btn-secondary py-1 text-xs"
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => void confirmDelete()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-60"
+              >
+                {deleting ? <Spinner /> : <Trash2 size={13} />}
+                삭제
+              </button>
+            </div>
+          </div>
         )}
 
         {error && (
@@ -402,21 +544,24 @@ export function ReferencePickerModal({
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4">
               {items.map((item) => {
                 const isPicking = selectingId === item.id;
-                const isDeleting = deletingId === item.id;
+                const isDeleting = deletingIds.has(item.id);
+                const isSelected = selectedIds.has(item.id);
                 const isAdded = addedIds.has(item.id);
                 const label = item.title || item.sourceSite || item.collection || '레퍼런스';
                 return (
                   <div
                     key={item.id}
                     className={`group relative flex flex-col overflow-hidden rounded-xl border transition-all ${
-                      isAdded
-                        ? 'border-olive ring-2 ring-olive/40'
-                        : 'border-line bg-white hover:border-ink/40'
+                      isSelected
+                        ? 'border-ink ring-2 ring-ink'
+                        : isAdded
+                          ? 'border-olive ring-2 ring-olive/40'
+                          : 'border-line bg-white hover:border-ink/40'
                     }`}
                   >
                     <button
                       type="button"
-                      disabled={Boolean(selectingId) || Boolean(deletingId) || limitReached}
+                      disabled={Boolean(selectingId) || deleting || (!selectMode && limitReached)}
                       onClick={() => void handlePick(item)}
                       className="flex flex-1 flex-col text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ink disabled:opacity-60"
                     >
@@ -432,10 +577,22 @@ export function ReferencePickerModal({
                             {item.collection}
                           </span>
                         )}
+                        {selectMode && (
+                          <span
+                            aria-hidden="true"
+                            className={`absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full border transition-colors ${
+                              isSelected
+                                ? 'border-ink bg-ink text-lime'
+                                : 'border-white/80 bg-ink/45 text-transparent'
+                            }`}
+                          >
+                            <Check size={13} />
+                          </span>
+                        )}
                         <span className="absolute bottom-1.5 right-1.5 rounded-md bg-ink/70 px-1.5 py-0.5 font-mono text-[10px] text-white backdrop-blur-xs">
                           {item.width}×{item.height}
                         </span>
-                        {isAdded && (
+                        {isAdded && !selectMode && (
                           <span className="absolute bottom-1.5 left-1.5 flex items-center gap-0.5 rounded-full bg-olive px-2 py-0.5 text-[10px] font-semibold text-white shadow-xs">
                             <Check size={11} />
                             추가됨
@@ -447,22 +604,25 @@ export function ReferencePickerModal({
                           </div>
                         )}
                       </div>
-                      <div className="flex min-w-0 flex-col gap-0.5 px-2 py-1.5">
-                        <span className="truncate text-2xs font-medium text-ink" title={label}>
-                          {label}
-                        </span>
-                      </div>
                     </button>
-                    <button
-                      type="button"
-                      aria-label={`${label} 삭제`}
-                      title="보관함에서 삭제"
-                      disabled={Boolean(selectingId) || Boolean(deletingId)}
-                      onClick={(e) => void handleDelete(e, item)}
-                      className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-ink/70 text-white opacity-0 transition-opacity hover:bg-red-600 focus-visible:opacity-100 group-hover:opacity-100"
-                    >
-                      <Trash2 size={11} />
-                    </button>
+                    <div className="flex min-w-0 items-center justify-between gap-1 bg-white px-2 py-1.5">
+                      <span className="min-w-0 truncate text-2xs font-medium text-ink" title={label}>
+                        {label}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={`${label} 삭제`}
+                        title="보관함에서 삭제"
+                        disabled={Boolean(selectingId) || deleting}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          requestDelete([item.id]);
+                        }}
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-red-50 hover:text-red-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ink disabled:opacity-45"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
                   </div>
                 );
               })}

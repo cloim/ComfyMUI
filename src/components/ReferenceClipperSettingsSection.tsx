@@ -16,6 +16,7 @@ import {
   type ReferenceTokenInfo,
 } from '../references';
 import { useStudioSelector } from '../studio';
+import { ReferencePickerModal } from './ReferencePickerModal';
 import { Section, Spinner, Status } from './ui';
 
 export function ReferenceClipperSettingsSection() {
@@ -26,6 +27,7 @@ export function ReferenceClipperSettingsSection() {
   const [showToken, setShowToken] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   const [copiedKey, setCopiedKey] = useState('');
+  const [manageOpen, setManageOpen] = useState(false);
   const [error, setError] = useState('');
 
   const load = useCallback(async (signal?: AbortSignal) => {
@@ -86,7 +88,14 @@ export function ReferenceClipperSettingsSection() {
       title="레퍼런스 보관함 · 브라우저 확장"
       icon={Bookmark}
       action={
-        <div className="-my-1 flex items-center">
+        <div className="-my-1 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setManageOpen(true)}
+            className="btn-secondary py-1 text-xs"
+          >
+            보관함 관리
+          </button>
           <Status>
             <span className="h-1.5 w-1.5 rounded-full bg-olive" />
             {loading ? '확인 중' : `${info?.total ?? 0}장 보관됨`}
@@ -242,6 +251,12 @@ export function ReferenceClipperSettingsSection() {
           </ol>
         </details>
       </div>
+      <ReferencePickerModal
+        open={manageOpen}
+        mode="manage"
+        onClose={() => setManageOpen(false)}
+        onChanged={() => void load()}
+      />
     </Section>
   );
 }

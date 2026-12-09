@@ -308,6 +308,16 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       const result = deleteRefById.run(id);
       return Number(result?.changes || 0) > 0;
     },
+    deleteReferences(ids) {
+      let deleted = 0;
+      transaction(() => {
+        for (const id of ids) {
+          const result = deleteRefById.run(id);
+          deleted += Number(result?.changes || 0);
+        }
+      });
+      return deleted;
+    },
     // { key: { value, updatedAt } }
     entries() {
       /** @type {Record<string, { value: unknown, updatedAt: number, revision: number }>} */
