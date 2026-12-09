@@ -1,4 +1,5 @@
 const statusText = document.getElementById('statusText');
+const popoutBtn = document.getElementById('popoutBtn');
 const toggleSettingsBtn = document.getElementById('toggleSettingsBtn');
 const settingsPanel = document.getElementById('settingsPanel');
 const bundleInput = document.getElementById('bundleInput');
@@ -19,6 +20,9 @@ let activeTab = null;
 let scanned = [];
 let selectedUrls = new Set();
 let sending = false;
+const detachedParam = new URLSearchParams(location.search).get('detached');
+const isDetached = detachedParam === '1';
+const targetTabIdParam = Number(new URLSearchParams(location.search).get('tabId')) || 0;
 
 function showMsg(el, text, isError = false) {
   if (!text) {
@@ -116,8 +120,18 @@ function renderGrid() {
 
 async function scanActiveTab() {
   showMsg(actionMsg, '');
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  activeTab = tab || null;
+  let tab = null;
+  if (targetTabIdParam > 0) {
+    try {
+      tab = await chrome.tabs.get(targetTabIdParam);
+    } catch {
+      tab = null;
+    }
+  } else {
+    const [queried] = await chrome.tabs.query({ active: true, currentWindow: true });
+    tab = queried || null;
+  }
+  activeTab = tab;
   if (!tab?.id || !tab.url || !/^https?:\/\//i.test(tab.url)) {
     scanned = [];
     selectedUrls.clear();
@@ -329,6 +343,38 @@ selectAllBtn.addEventListener('click', () => {
 });
 
 sendBtn.addEventListener('click', () => void sendSelected());
+
+popoutBtn?.addEventListener('click', async () => {
+  const { clipperWindowSize } = await chrome.storage.local.get(['clipperWindowSize']);
+  const width = Math.max(480, Number(clipperWindowSize?.width) || 880);
+  const height = Math.max(540, Number(clipperWindowSize?.height) || 920);
+  const tabIdQuery = activeTab?.id ? `&tabId=${activeTab.id}` : '';
+  await chrome.windows.create({
+    url: chrome.runtime.getURL(`popup.html?detached=1${tabIdQuery}`),
+    type: 'popup',
+    width,
+    height,
+  });
+  window.close();
+});
+
+if (isDetached) {
+  document.documentElement.classList.add('detached');
+  document.body.classList.add('detached');
+  popoutBtn?.classList.add('hidden');
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      void chrome.storage.local.set({
+        clipperWindowSize: {
+          width: window.outerWidth,
+          height: window.outerHeight,
+        },
+      });
+    }, 250);
+  });
+}
 
 async function init() {
   const saved = await chrome.storage.local.get(['serverUrl', 'token']);
