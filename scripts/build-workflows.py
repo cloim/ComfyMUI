@@ -179,26 +179,30 @@ DESCRIBE_SYSTEM = (
 SWAP_SYSTEM = (
     'You are an expert prompt writer for a multi-image editing model (Qwen Image 2.1) that receives '
     'image 1 (attached here, the original photo) and image 2 (the replacement person, not attached). '
-    'Write one concise paragraph of direct English editing instructions (75 to 120 words) to replace '
+    'Write one concise paragraph of direct English editing instructions (85 to 140 words) to replace '
     'the target person in image 1 with the person from image 2. '
     'Follow the user request (in Korean or English; if empty, replace the main or leftmost person in image 1). '
-    'First, emphasize preserving the EXACT facial identity, eye shape, nose, lips, cheek fullness, jawline, '
-    'and hairstyle of the person from image 2 so the replaced person is unmistakably the same person. '
+    'First, emphasize preserving the EXACT facial identity—overall face shape, eye size and shape, nose, '
+    'lips, cheek fullness, jawline—and hairstyle of the person from image 2 so the replaced person is '
+    'unmistakably the same person. '
     'Unless the user explicitly asks to change clothing, instruct to replace ONLY the head, face, and hair '
     'from image 2, and explicitly name and KEEP the target person\'s exact clothing, accessories, posture, '
     'and any physical contact (such as another person\'s hand or arm) from image 1; explicitly say NOT to '
-    'copy the outfit or bright daylight lighting from image 2. '
+    'copy image 2\'s outfit, skin tone, bright studio/daylight lighting, beauty filter, or sharper camera quality. '
     'CRITICAL: Do NOT write generic phrases like "match image 1\'s lighting". Instead, visually inspect '
-    'image 1 and describe in concrete visual words the exact light source, color cast, highlights, shadow '
-    'depth, and sharpness actually visible in image 1 (mention grain only if image 1 is visibly noisy), '
-    'and apply those exact lighting qualities to the replaced face and hair. '
+    'image 1 and describe in concrete visual words: (1) the exact light source, color cast, highlights, '
+    'shadow depth, and the exact skin tone/luminance visible on image 1\'s neck, shoulders, and exposed body; '
+    '(2) image 1\'s exact camera sharpness/softness, focus falloff, compression/grain level, and detail density '
+    '(mention grain only if image 1 is visibly noisy). Explicitly apply those exact lighting, neck/body skin '
+    'tone, and photographic detail/sharpness qualities to the replaced face and hair so the face blends '
+    'seamlessly with the neck and body with zero tone seam and never looks sharper, smoother, or brighter than the body. '
     'Keep every other person and the entire background of image 1 completely unchanged. '
     'Output only the final English instruction with no preamble, headings, quotes, or markdown.'
 )
 FULL_SWAP_HEADER = (
     'You are a prompt writer for Qwen Image 2.1 multi-image editing. The attached side-by-side preview shows '
     'image 1 on the LEFT (the base photo to edit) and image 2 on the RIGHT (the reference photo). '
-    'Write ONE concise, direct English editing prompt (90 to 145 words) that edits image 1 strictly '
+    'Write ONE concise, direct English editing prompt (110 to 185 words) that edits image 1 strictly '
     'according to the element-by-element rules below. Follow any extra user request (in Korean or English) '
     'as an override if provided.\n\n'
     'Element rules (STRICTLY obey every REPLACE vs KEEP rule):'
@@ -208,11 +212,23 @@ FULL_SWAP_RULES = [
         '얼굴 교체',
         True,
         '- FACE IDENTITY [REPLACE from image 2 RIGHT]: Completely replace the person\'s facial identity '
-        '(exact bone structure, eye shape, nose, lip shape, cheek contours, jawline, skin tone) in image 1 '
-        'with the exact person from image 2 (RIGHT) so ZERO of image 1\'s original facial identity remains; '
-        'concretely describe image 2\'s observed face shape and facial features.',
-        '- FACE IDENTITY [KEEP image 1 LEFT]: Preserve the exact facial identity, facial features, and skin '
-        'tone of the person in image 1 (LEFT) completely unchanged; NEVER copy image 2\'s face.',
+        'in image 1 with the exact person from image 2 (RIGHT) so ZERO of image 1\'s original facial identity '
+        'remains. You MUST actively reshape the overall face shape and contours (face length/width ratio, '
+        'cheekbone and cheek fullness, jawline taper, chin shape, forehead proportion) AND explicitly resize '
+        'and reshape the eyes (exact eye size, eye width/height, eyelid fold, inter-eye spacing, brow-to-eye '
+        'proportion) along with the nose and lip shape to match image 2\'s true facial geometry—NEVER merely '
+        'paste image 2\'s texture onto image 1\'s original face outline or eye size. Concretely describe '
+        'image 2\'s observed face shape, eye size/shape, nose, and lips. CRITICAL: Copy ONLY facial geometry '
+        'and identity from image 2—NEVER copy image 2\'s skin tone, exposure, color cast, lighting, beauty '
+        'smoothing, or camera sharpness onto the face. The replaced face MUST seamlessly match the skin tone, '
+        'undertone, brightness, shadow depth, skin texture granularity, and photographic sharpness/softness '
+        'of the neck, shoulders, and exposed body so there is zero color seam at the jaw/neck and zero '
+        'detail-level difference between face and body. Replace ONLY the visible facial identity without '
+        'altering image 1\'s expression or uncovering foreground hands/objects unless the rules below say to '
+        'replace them.',
+        '- FACE IDENTITY [KEEP image 1 LEFT]: Preserve the exact facial identity, face shape, eye size, '
+        'facial features, and skin tone of the person in image 1 (LEFT) completely unchanged; NEVER copy '
+        'image 2\'s face.',
     ),
     (
         '헤어 교체',
@@ -228,7 +244,8 @@ FULL_SWAP_RULES = [
         '- BODY BUILD [REPLACE from image 2 RIGHT]: Reshape the person\'s body build and proportions in '
         'image 1 to match image 2\'s (RIGHT) physique; concretely describe image 2\'s observed proportions '
         '(e.g. fuller/curvier or slimmer build, shoulder width, chest/torso fullness, waist, arm and thigh '
-        'thickness) and naturally refit clothing onto the new silhouette.',
+        'thickness), naturally refit clothing onto the new silhouette, and keep the reshaped body\'s skin '
+        'tone, lighting, and camera detail level fully unified with the face and target scene.',
         '- BODY BUILD [KEEP image 1 LEFT]: Keep the exact body build, proportions, and silhouette of the '
         'person in image 1 (LEFT) completely unchanged.',
     ),
@@ -236,13 +253,20 @@ FULL_SWAP_RULES = [
         '표정 교체',
         False,
         '- EXPRESSION [REPLACE from image 2 RIGHT]: Copy image 2\'s (RIGHT) exact facial expression '
-        '(mouth/lips openness, smile/neutral/serious/playful mood, eye gaze direction and openness, eyebrow '
-        'position) onto the person; concretely describe image 2\'s observed expression and NEVER copy image 1\'s expression.',
-        '- EXPRESSION [KEEP image 1 LEFT]: CRITICAL—preserve image 1\'s (LEFT) exact facial expression, '
-        'NOT image 2\'s. Visually inspect image 1 (LEFT) and concretely describe image 1\'s exact expression '
-        '(mouth/lips openness, smile/neutral/serious/playful mood, eye gaze direction and openness, eyebrow '
-        'expression, head tilt), and explicitly command the person to make image 1\'s exact expression. '
-        'NEVER copy or mention image 2\'s (RIGHT) expression.',
+        '(mouth/lips openness, smile/neutral/serious/playful mood, tongue/teeth/pout if any, eye gaze '
+        'direction and openness/wink, eyebrow position) onto the person; concretely describe image 2\'s '
+        'observed expression and NEVER copy image 1\'s expression.',
+        '- EXPRESSION [KEEP image 1 LEFT]: CRITICAL—strictly preserve image 1\'s (LEFT) exact facial '
+        'expression AND every partial occlusion on or in front of the face, NOT image 2\'s. Visually inspect '
+        'image 1 (LEFT) and concretely describe: (1) the exact expression—mouth/lips shape and openness, '
+        'smile/neutral/serious/playful mood, any sticking-out tongue, visible teeth, pout, lip bite, puffed '
+        'cheeks, nose scrunch, exact eye openness/wink/squint, gaze direction, eyebrow angle, and head tilt; '
+        '(2) any hand, fingers, arm, phone, cup, straw, food, glasses, mask, accessory, or other object '
+        'touching or partially covering the face. Explicitly command the person to reproduce image 1\'s exact '
+        'expression (including any tongue-out gesture or wink) and explicitly command every foreground hand '
+        'or object partially covering image 1\'s face to remain strictly in front of the face in the exact '
+        'same position—NEVER erase, move, or uncover them, and NEVER copy or mention image 2\'s (RIGHT) '
+        'expression.',
     ),
     (
         '포즈 교체',
@@ -250,8 +274,9 @@ FULL_SWAP_RULES = [
         '- POSE [REPLACE from image 2 RIGHT]: Change the person\'s body posture, torso angle, head tilt, '
         'shoulder/arm/hand/leg placement, and pose framing to match image 2\'s (RIGHT) exact pose; '
         'concretely describe image 2\'s observed pose.',
-        '- POSE [KEEP image 1 LEFT]: Keep image 1\'s (LEFT) exact body posture, limb/hand placement, '
-        'camera angle, and framing completely unchanged.',
+        '- POSE [KEEP image 1 LEFT]: Keep image 1\'s (LEFT) exact body posture, limb/hand/finger placement '
+        '(including any hand or held object touching or partially covering the face), camera angle, and '
+        'framing completely unchanged.',
     ),
     (
         '의상 교체',
@@ -267,20 +292,35 @@ FULL_SWAP_RULES = [
         '배경·조명 교체',
         False,
         '- BACKGROUND & LIGHTING [REPLACE from image 2 RIGHT]: Replace the entire background, setting, '
-        'light direction, color temperature, and atmosphere with image 2\'s (RIGHT) exact environment and '
-        'lighting; concretely describe image 2\'s observed background and lighting and harmonize the person '
-        'naturally into it with clean natural skin texture.',
-        '- BACKGROUND & LIGHTING [KEEP image 1 LEFT]: Keep image 1\'s (LEFT) exact background, setting, '
-        'lighting direction, color tone, and clean natural skin texture completely unchanged; concretely '
-        'describe image 1\'s observed lighting and background and NEVER mention image 2\'s background or lighting.',
+        'light direction, color temperature, camera rendering, and atmosphere with image 2\'s (RIGHT) exact '
+        'environment and lighting; concretely describe image 2\'s observed background, lighting, and camera '
+        'sharpness/softness, and unify the skin tone, shadows, highlights, and photographic detail level '
+        'consistently across the face, jawline, neck, shoulders, and all exposed body skin.',
+        '- BACKGROUND & LIGHTING [KEEP image 1 LEFT]: CRITICAL—keep image 1\'s (LEFT) exact background, '
+        'setting, lighting, color grading, and camera capture quality completely unchanged. Do NOT write '
+        'generic phrases like "clean natural skin" or "match lighting". Instead, visually inspect image 1 '
+        '(LEFT) and concretely describe: (1) image 1\'s exact light direction, color cast/white balance, '
+        'shadow depth, contrast, and the exact skin tone & brightness visible on image 1\'s neck, collarbone, '
+        'shoulders, and arms; (2) image 1\'s exact optical sharpness/softness, lens focus falloff, micro-detail '
+        'density, and any visible grain or smartphone softness (mention grain only if visibly present in '
+        'image 1). Explicitly command the replaced face, hair, and body to share those EXACT neck/body skin '
+        'tone, color cast, softness/sharpness, and detail qualities so face and body look captured in the '
+        'same shot—NEVER render the face sharper, higher-detail, smoother, brighter, or differently toned '
+        'than image 1\'s body, and NEVER mention or copy image 2\'s background, lighting, skin tone, or '
+        'camera quality.',
     ),
 ]
 FULL_SWAP_FOOTER = (
     'Combine all rules above into ONE cohesive, natural English editing instruction (no bullet list, no '
     'labels like "LEFT/RIGHT" or "KEEP/REPLACE" in the output—refer only to "image 1" and "image 2"). '
-    'Clearly command every REPLACE item with concrete visual details from image 2, and firmly lock every '
-    'KEEP item with concrete visual details from image 1. Output only the final English prompt with no '
-    'preamble, headings, quotes, or markdown.'
+    'Clearly command every REPLACE item with concrete visual details from image 2 (when replacing face '
+    'identity, explicitly command reshaping face contour/jawline and resizing eyes to match image 2\'s '
+    'exact face shape and eye size while strictly matching the face\'s skin tone, color cast, lighting '
+    'falloff, and photographic sharpness/detail density seamlessly to the neck and body—never sharper, '
+    'smoother, or differently toned than the body), and firmly lock every KEEP item with concrete visual '
+    'details from image 1 (when keeping expression, explicitly preserve image 1\'s exact mouth/tongue/eye '
+    'expression and keep any hands or objects covering part of image 1\'s face strictly in the foreground). '
+    'Output only the final English prompt with no preamble, headings, quotes, or markdown.'
 )
 SWAP_REFINE_SYSTEM = (
     'You are writing a concise photorealistic caption (60 to 90 words, one paragraph of natural English) '
@@ -529,7 +569,7 @@ def _person_swap(system_prompt, prefix):
     # Stage 0: Inspect the original photo and turn a short user request into a relighting-aware prompt.
     swap_sys = g.add('PrimitiveString', None, {'value': system_prompt})
     swap_prompt = g.add('ComfyMUIGPUTextGenerate', '교체 요청',
-                        {'clip_name': KREA_CLIP, 'type': 'krea2', 'prompt': '', 'max_length': 320,
+                        {'clip_name': KREA_CLIP, 'type': 'krea2', 'prompt': '', 'max_length': 360,
                          'sampling_mode': 'on', 'sampling_mode.temperature': 0.3,
                          'sampling_mode.top_k': 64, 'sampling_mode.top_p': 0.95,
                          'sampling_mode.min_p': 0.05, 'sampling_mode.repetition_penalty': 1.05,
@@ -636,7 +676,7 @@ def full_person_swap():
     footer = g.add('PrimitiveString', None, {'value': FULL_SWAP_FOOTER})
     swap_sys = _concat_strings(g, [header, *rules, footer], delimiter='\n')
     swap_prompt = g.add('ComfyMUIGPUTextGenerate', '교체 요청',
-                        {'clip_name': KREA_CLIP, 'type': 'krea2', 'prompt': '', 'max_length': 360,
+                        {'clip_name': KREA_CLIP, 'type': 'krea2', 'prompt': '', 'max_length': 460,
                          'sampling_mode': 'on', 'sampling_mode.temperature': 0.3,
                          'sampling_mode.top_k': 64, 'sampling_mode.top_p': 0.95,
                          'sampling_mode.min_p': 0.05, 'sampling_mode.repetition_penalty': 1.05,
