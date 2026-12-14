@@ -10,3 +10,4 @@ docs
 *.log
 data/*.db-wal
 data/*.db-shm
+data

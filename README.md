@@ -29,11 +29,13 @@ npm start
 | `COMFY_URL` | `http://127.0.0.1:8188` | 고정 ComfyUI 백엔드 주소 |
 | `PORT` | `8189` | 빌드 실행 서버 포트 |
 | `HOST` | `0.0.0.0` | 수신 인터페이스 |
-| `STATE_URL` | 없음 | 공유 상태 서버 주소. 지정하면 자체 DB를 열지 않고 상태, 첨부, 기록(출력 폴더)과 썸네일 요청을 이 서버로 보냅니다. `npm run dev`와 `npm start` 모두 적용됩니다 |
+| `DATABASE_URL` | 없음 | 공용 PostgreSQL(`comfymui-db`)의 `comfymui` 계정 연결 주소. 없으면 `STATE_DB` 폴더의 내장 PostgreSQL(PGlite)을 씁니다 |
+| `STATE_DB` | `data/pglite` | `DATABASE_URL`이 없을 때 쓰는 내장 PostgreSQL 데이터 폴더 |
+| `STATE_URL` | 없음 | 상태를 소유한 앱 서버 주소. 지정하면 자체 DB를 열지 않고 상태, 첨부, 기록(출력 폴더)과 썸네일 요청을 이 서버로 보냅니다. `npm run dev`와 `npm start` 모두 적용됩니다 |
 
 PowerShell 예: `$env:COMFY_URL='http://127.0.0.1:8188'; npm start`
 
-개발 서버를 Docker 앱과 같은 상태와 기록으로 실행하려면 `comfymui-state` 컨테이너를 기동한 뒤 `$env:STATE_URL='http://127.0.0.1:8191'; npm run dev`로 실행합니다. 상태가 한 서버에 모이므로 한쪽에서 바꾼 내용이 다른 주소의 화면에도 바로 반영됩니다. 개발 중인 코드가 실사용 DB를 직접 고치므로 큰 데이터 변경 전에는 백업을 남깁니다.
+개발 서버를 Docker 앱과 같은 상태와 기록으로 실행하려면 `comfymui-app` 컨테이너를 기동한 뒤 `$env:STATE_URL='http://127.0.0.1:8189'; npm run dev`로 실행합니다. 상태가 한 서버에 모이므로 한쪽에서 바꾼 내용이 다른 주소의 화면에도 바로 반영됩니다. `comfymui` 스키마는 한 앱 서버만 소유할 수 있으며, 같은 `DATABASE_URL`로 두 번째 서버를 열면 시작을 거부합니다.
 
 ### ComfyUI 워크플로 실행
 
@@ -84,11 +86,20 @@ Flux와 Krea2의 생성·편집은 `LoRA 사용`을 켜면 워크플로의 LoRA�
 
 ### Docker Compose 실행
 
-Docker Compose를 사용하면 ComfyUI GPU 서비스와 ComfyMUI Node.js 서비스를 컨테이너 환경으로 분리하여 안전하게 실행할 수 있습니다.
+Docker Compose는 네 서비스로 구성합니다.
 
-- **Named Volume (2개)**:
+| 서비스 | 주소 | 역할 |
+| --- | --- | --- |
+| `comfymui-app` | `127.0.0.1:8189` | ComfyMUI 앱 서버. `comfymui` 스키마와 출력 기록의 유일한 소유자 |
+| `comfymui-comfyui` | `127.0.0.1:8188` | ComfyUI GPU 생성 서버 |
+| `comfymui-persona` | `127.0.0.1:8190` | Persona 앱 서버. 소스는 `../Persona`에서 빌드 |
+| `comfymui-db` | `127.0.0.1:48432` | ComfyMUI와 Persona의 통합 PostgreSQL 17. 앱마다 계정과 스키마(`comfymui`, `persona`)를 나눔 |
+
+- **Named Volume**:
   - `comfy-data`: ComfyUI 영속 데이터 (`models/`, `output/`, `input/`, `user/`, `temp/`)
-  - `comfymui-data`: ComfyMUI 영속 데이터 (SQLite DB 및 썸네일 캐시). `comfymui-state` 컨테이너(`127.0.0.1:8191`)만 이 볼륨을 열고, 앱 컨테이너(`8189`)와 개발 서버는 `STATE_URL`로 이 컨테이너를 함께 사용합니다.
+  - `comfymui-pg`: 통합 PostgreSQL 데이터. 두 앱의 설정, 상태, 레퍼런스와 프로젝트 이미지를 모두 담습니다
+  - `comfymui-data`: ComfyMUI 썸네일 캐시
+  - `persona-data`, `persona-codex`: Persona 학습 작업 파일과 Codex 로그인 정보
 - **로컬 모델 연결**: 호스트의 기존 모델 폴더(`HOST_MODELS_DIR`, 기본값: `E:/Models`)를 읽기·쓰기 bind mount로 연결하며, `extra_model_paths.yaml`을 통해 `comfy-data/models`와 함께 검색합니다. 신규 모델 다운로드는 `comfy-data/models`에 기본 저장됩니다. `모델` 메뉴의 Checkpoints와 LoRA 탭에서 CivitAI 다운로드 시 저장 위치를 Docker 볼륨 또는 로컬 모델 폴더로 선택할 수 있으며, 자동 분류는 선택한 저장 위치 아래에 적용됩니다.
 - **출력 폴더 공유**: `comfy-data` 볼륨이 ComfyMUI에도 공유되어 갤러리 조회와 이미지 삭제 쓰기 권한이 유지됩니다.
 
@@ -104,19 +115,21 @@ cp .env.example .env
 - `HOST_MODELS_DIR`: 기존 로컬 Windows 모델 폴더 경로 (기본값: `E:/Models`)
 - `COMFY_PORT`: 호스트 ComfyUI 포트 (기본값: `8188`)
 - `PORT`: 호스트 ComfyMUI 앱 포트 (기본값: `8189`)
+- `COMFYMUI_DB_ADMIN_PASSWORD`, `COMFYMUI_DB_PASSWORD`, `PERSONA_DB_PASSWORD`: 통합 DB의 관리자와 앱 계정 비밀번호. URL에 들어가므로 영문과 숫자로 정합니다. 앱 계정과 스키마는 DB 볼륨이 비어 있을 때 `docker/comfymui-db/init`이 한 번 만듭니다
+- `COMFYMUI_DB_PORT`: 호스트 개발 서버가 접속하는 DB 포트 (기본값: `48432`)
 - `COMFY_EXTRA_ARGS`: ComfyUI 시작 추가 옵션 (기본값: `--reserve-vram 1 --preview-method auto --disable-dynamic-vram --disable-pinned-memory --disable-async-offload`). 8GB GPU에서 H3의 동적 VRAM 로딩과 메모리 전송 오류를 피하도록 일반 가중치 오프로딩을 사용합니다. `--lowvram`은 동적 VRAM을 끈 경우 텍스트 인코더를 CPU로 보내므로 기본값에서 제외합니다.
 
-기존 `.env`가 있으면 `COMFY_EXTRA_ARGS`를 직접 갱신해야 합니다. 생성 대기열이 비어 있을 때 `docker compose up -d --no-deps comfyui`로 생성 서버에 적용합니다. 동적 VRAM을 사용할 때보다 생성 속도가 느려질 수 있습니다. 첨부 이미지의 원본 크기로 긴 H3 영상을 생성하면 공유 GPU 메모리를 사용하면서 처리 시간이 크게 늘어날 수 있으므로, 상세 설정의 크기와 영상 길이로 부하를 조절합니다.
+기존 `.env`가 있으면 `COMFY_EXTRA_ARGS`를 직접 갱신해야 합니다. 생성 대기열이 비어 있을 때 `docker compose up -d --no-deps comfymui-comfyui`로 생성 서버에 적용합니다. 동적 VRAM을 사용할 때보다 생성 속도가 느려질 수 있습니다. 첨부 이미지의 원본 크기로 긴 H3 영상을 생성하면 공유 GPU 메모리를 사용하면서 처리 시간이 크게 늘어날 수 있으므로, 상세 설정의 크기와 영상 길이로 부하를 조절합니다.
 
-#### 2. 데이터 이전 (비파괴적)
+#### 2. 기존 SQLite 데이터 가져오기
 
-기존 로컬의 SQLite 설정 DB와 출력 이미지를 Docker 볼륨으로 안전하게 이전합니다. 원본 파일은 그대로 보존됩니다:
+이전 버전의 SQLite 상태 DB(`comfymui.db`)는 앱 서버를 멈춘 상태에서 한 번 가져옵니다. 대상 테이블이 비어 있을 때만 쓰고, 행 수와 이미지 바이트 합계가 원본과 같은지 확인합니다.
 
-```sh
-node scripts/migrate-data.mjs
+```powershell
+docker compose up -d comfymui-db
+$env:DATABASE_URL='postgres://comfymui:<COMFYMUI_DB_PASSWORD>@127.0.0.1:48432/comfymui'
+node scripts/import-sqlite.mjs <comfymui.db 경로>
 ```
-
-이 스크립트는 SQLite WAL 체크포인트를 수행한 후 `data/backups/`에 타임스탬프 백업을 남기고 `comfymui-data` 및 `comfy-data` 볼륨으로 복사합니다.
 
 #### 3. 서비스 빌드 및 기동
 
@@ -174,7 +187,7 @@ docker compose down
 
 ## 기기 간 설정과 충돌 복구
 
-고른 워크플로와 워크플로별 입력값, 작업과 다운로드 기록, 모델 분류, 텍스트 인코더 선택, 갤러리 필터와 모달 위치는 앱 서버의 SQLite(`data/comfymui.db`)에 저장합니다. 브라우저는 현재 화면을 표시하는 메모리만 유지합니다. 같은 앱 서버에 접속한 브라우저는 DB를 읽고 SSE로 변경 사항을 받습니다. SSE 연결이 끊기면 재연결과 주기 조회로 복구합니다.
+고른 워크플로와 워크플로별 입력값, 작업과 다운로드 기록, 모델 분류, 텍스트 인코더 선택, 갤러리 필터와 모달 위치는 통합 PostgreSQL의 `comfymui` 스키마에 저장합니다. 앱 서버는 작은 상태와 메타 테이블을 메모리에 두고 읽으며, 쓰기는 DB 트랜잭션에 반영한 뒤 응답합니다. 브라우저는 현재 화면을 표시하는 메모리만 유지합니다. 같은 앱 서버에 접속한 브라우저는 DB를 읽고 SSE로 변경 사항을 받습니다. SSE 연결이 끊기면 재연결과 주기 조회로 복구합니다.
 
 기존 localStorage, sessionStorage와 IndexedDB 데이터는 브라우저별로 한 번 읽어 DB로 이관합니다. 이후 일반 읽기와 저장에는 브라우저 저장소를 사용하지 않습니다. 이관 여부는 HTTP-only 식별 쿠키와 DB에 기록합니다. 기존 DB 값이 있으면 유지하고, 서로 다른 작업은 합치며, 겹치는 값은 DB의 보관 초안에 남깁니다. 기존 브라우저 데이터는 보존합니다.
 
@@ -182,7 +195,7 @@ docker compose down
 
 최초 DB 조회가 끝난 후 화면을 엽니다. 연결 중에는 기본값으로 DB를 덮어쓰지 않습니다. 연결이 끊긴 상태에서 편집한 값은 현재 페이지의 메모리에 대기하며 연결이 복구되면 저장합니다. DB에 도착하기 전에 페이지를 닫거나 새로고침하면 대기 중인 값은 복원할 수 없습니다. 저장 오류가 표시되면 연결 복구를 기다려 주세요. 알림 권한, 네트워크 연결, 파일 선택기와 사진 미리보기 URL 등 브라우저 실행 상태는 각 기기의 기능에 따릅니다.
 
-기존 DB의 값을 유지하며 필요한 테이블과 revision 컬럼을 자동 추가합니다. `/api/state` 쓰기는 각 키의 `revisions`가 필요하며 누락하면 428, 충돌은 409와 현재 DB 값을 반환합니다. `/api/attachments`는 사진 원본을 저장합니다. 서버와 프런트엔드를 함께 갱신하세요.
+앱 서버는 시작할 때 필요한 테이블을 만듭니다. `/api/state` 쓰기는 각 키의 `revisions`가 필요하며 누락하면 428, 충돌은 409와 현재 DB 값을 반환합니다. `/api/attachments`는 사진 원본을 저장합니다. 서버와 프런트엔드를 함께 갱신하세요.
 
 ## 모델 관리
 
