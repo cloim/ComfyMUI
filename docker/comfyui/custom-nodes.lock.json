@@ -368,7 +368,6 @@
       "overlay": [
         "data/ethnicity.json",
         "flux_prompt_generator.py",
-        "CLAUDE.md",
         "data/nudity.json",
         "data/persona.json",
         ".tracking"
