@@ -207,9 +207,10 @@ export function referencesApi(db, { sameOrigin, fetchImpl, lookup } = {}) {
     });
   };
 
-  router.get('/api/references/token', requireAppOnly, (req, res) => {
+  router.get('/api/references/token', requireAppOnly, async (req, res) => {
     const token = getOrCreateReferenceToken(db);
-    const stats = db.referenceStats();
+    await db.flush();
+    const stats = await db.referenceStats();
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       token,
@@ -219,9 +220,10 @@ export function referencesApi(db, { sameOrigin, fetchImpl, lookup } = {}) {
     });
   });
 
-  router.post('/api/references/token/rotate', requireAppOnly, (req, res) => {
+  router.post('/api/references/token/rotate', requireAppOnly, async (req, res) => {
     const token = rotateReferenceToken(db);
-    const stats = db.referenceStats();
+    await db.flush();
+    const stats = await db.referenceStats();
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       token,
@@ -231,19 +233,19 @@ export function referencesApi(db, { sameOrigin, fetchImpl, lookup } = {}) {
     });
   });
 
-  router.get('/api/references/ping', requireAppOrToken, (_req, res) => {
-    const stats = db.referenceStats();
+  router.get('/api/references/ping', requireAppOrToken, async (_req, res) => {
+    const stats = await db.referenceStats();
     res.setHeader('Cache-Control', 'no-store');
     res.json({ ok: true, total: stats.total, collections: stats.collections });
   });
 
-  router.get('/api/references', requireAppOrToken, (req, res) => {
+  router.get('/api/references', requireAppOrToken, async (req, res) => {
     const collection = typeof req.query.collection === 'string' ? req.query.collection.trim() : '';
     const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     const limit = Math.min(Math.max(Number(req.query.limit) || 60, 1), 200);
     const offset = Math.max(Number(req.query.offset) || 0, 0);
     res.setHeader('Cache-Control', 'no-store');
-    res.json(db.listReferences({ collection, query, limit, offset }));
+    res.json(await db.listReferences({ collection, query, limit, offset }));
   });
 
   async function saveRawImage(rawBuffer, meta) {
@@ -324,8 +326,8 @@ export function referencesApi(db, { sameOrigin, fetchImpl, lookup } = {}) {
     '/api/references/:id',
     requireAppOrToken,
     express.json({ limit: '8kb' }),
-    (req, res) => {
-      const updated = db.updateReference(req.params.id, req.body || {});
+    async (req, res) => {
+      const updated = await db.updateReference(req.params.id, req.body || {});
       if (!updated) {
         return res.status(404).json({ error: { message: '레퍼런스 이미지를 찾을 수 없어요' } });
       }
@@ -338,7 +340,7 @@ export function referencesApi(db, { sameOrigin, fetchImpl, lookup } = {}) {
     '/api/references/bulk-delete',
     requireAppOrToken,
     express.json({ limit: '64kb' }),
-    (req, res) => {
+    async (req, res) => {
       const raw = req.body?.ids;
       if (!Array.isArray(raw)) {
         return res.status(400).json({ error: { message: '삭제할 이미지 목록을 선택해 주세요' } });
@@ -349,14 +351,14 @@ export function referencesApi(db, { sameOrigin, fetchImpl, lookup } = {}) {
       if (!ids.length) {
         return res.status(400).json({ error: { message: '삭제할 이미지가 없어요' } });
       }
-      const deleted = db.deleteReferences(ids);
+      const deleted = await db.deleteReferences(ids);
       res.setHeader('Cache-Control', 'no-store');
       res.json({ deleted });
     },
   );
 
-  router.delete('/api/references/:id', requireAppOrToken, (req, res) => {
-    const ok = db.deleteReference(req.params.id);
+  router.delete('/api/references/:id', requireAppOrToken, async (req, res) => {
+    const ok = await db.deleteReference(req.params.id);
     if (!ok) {
       return res.status(404).json({ error: { message: '레퍼런스 이미지를 찾을 수 없어요' } });
     }
@@ -364,8 +366,8 @@ export function referencesApi(db, { sameOrigin, fetchImpl, lookup } = {}) {
     res.json({ deleted: true });
   });
 
-  router.get('/api/references/:id/thumb', requireAppOrToken, (req, res) => {
-    const row = db.referenceThumb(req.params.id);
+  router.get('/api/references/:id/thumb', requireAppOrToken, async (req, res) => {
+    const row = await db.referenceThumb(req.params.id);
     if (!row) {
       return res.status(404).json({ error: { message: '썸네일을 찾을 수 없어요' } });
     }
@@ -373,8 +375,8 @@ export function referencesApi(db, { sameOrigin, fetchImpl, lookup } = {}) {
     res.type('image/webp').send(Buffer.from(row.thumb));
   });
 
-  router.get('/api/references/:id/image', requireAppOrToken, (req, res) => {
-    const row = db.referenceImage(req.params.id);
+  router.get('/api/references/:id/image', requireAppOrToken, async (req, res) => {
+    const row = await db.referenceImage(req.params.id);
     if (!row) {
       return res.status(404).json({ error: { message: '레퍼런스 이미지를 찾을 수 없어요' } });
     }

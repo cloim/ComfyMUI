@@ -16,7 +16,7 @@ const PNG_BYTES = Buffer.from(
 const JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
 
 async function startTestServer(mockFetch: typeof fetch, env: Record<string, string> = {}) {
-  const db = openStateDb(':memory:');
+  const db = await openStateDb(':memory:');
   const router = stateApi(db, {
     upstream: 'http://127.0.0.1:0',
     sameOrigin: () => true,
@@ -41,7 +41,7 @@ async function startTestServer(mockFetch: typeof fetch, env: Record<string, stri
     close: async () => {
       router.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
-      db.close();
+      await db.close();
     },
   };
 }

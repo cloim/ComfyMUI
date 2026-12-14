@@ -1,49 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import { openStateDb, STATE_KEY } from '../state-db.mjs';
-import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 describe('state database', () => {
-  it('migrates a pre-revision database without changing settings, presets or timestamps', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'comfymui-legacy-db-'));
-    const file = join(dir, 'state.db');
-    const old = new DatabaseSync(file);
-    old.exec(
-      'CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)',
-    );
-    old
-      .prepare('INSERT INTO state VALUES (?, ?, ?)')
-      .run('cm-settings', JSON.stringify({ steps: 24 }), 123);
-    old
-      .prepare('INSERT INTO state VALUES (?, ?, ?)')
-      .run('cm-presets', JSON.stringify([{ id: 'kept', name: 'Saved' }]), 456);
-    old.close();
-    const db = openStateDb(file);
-    try {
-      expect(db.entries()['cm-settings']).toEqual({
-        value: { steps: 24 },
-        updatedAt: 123,
-        revision: 1,
-      });
-      expect(db.entries()['cm-presets']).toEqual({
-        value: [{ id: 'kept', name: 'Saved' }],
-        updatedAt: 456,
-        revision: 1,
-      });
-      expect(
-        db.compareAndWrite({ 'cm-settings': { steps: 28 } }, { 'cm-settings': 1 }).entries[
-          'cm-settings'
-        ].revision,
-      ).toBe(2);
-    } finally {
-      db.close();
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-  it('rejects stale versions while accepting unrelated keys', () => {
-    const db = openStateDb(':memory:');
+  it('rejects stale versions while accepting unrelated keys', async () => {
+    const db = await openStateDb(':memory:');
     const first = db.compareAndWrite({ 'cm-settings': { steps: 20 } }, { 'cm-settings': 0 });
     expect(first.entries['cm-settings'].revision).toBe(1);
     expect(first.conflicts).toEqual({});
@@ -56,28 +19,31 @@ describe('state database', () => {
     expect(stale.conflicts['cm-settings']).toMatchObject({ value: { steps: 30 }, revision: 2 });
     expect(stale.entries['cm-presets'].revision).toBe(1);
     expect(db.entries()['cm-settings'].value).toEqual({ steps: 30 });
+    await db.close();
   });
 
-  it('never overwrites existing data when a client omits its version', () => {
-    const db = openStateDb(':memory:');
+  it('never overwrites existing data when a client omits its version', async () => {
+    const db = await openStateDb(':memory:');
     db.write({ 'cm-settings': 'saved' });
     const result = db.compareAndWrite({ 'cm-settings': 'outdated client' }, {});
     expect(result.conflicts['cm-settings'].value).toBe('saved');
     expect(db.entries()['cm-settings'].value).toBe('saved');
+    await db.close();
   });
 
-  it('stores JSON values per key and replaces them on write', () => {
-    const db = openStateDb(':memory:');
+  it('stores JSON values per key and replaces them on write', async () => {
+    const db = await openStateDb(':memory:');
     db.write({ 'cm-settings': { steps: 24 }, 'cm-presets': [] });
     db.write({ 'cm-settings': { steps: 30 } });
     const entries = db.entries();
     expect(entries['cm-settings'].value).toEqual({ steps: 30 });
     expect(entries['cm-presets'].value).toEqual([]);
     expect(typeof entries['cm-settings'].updatedAt).toBe('number');
+    await db.close();
   });
 
-  it('imports legacy entries only where the database has no row', () => {
-    const db = openStateDb(':memory:');
+  it('imports legacy entries only where the database has no row', async () => {
+    const db = await openStateDb(':memory:');
     db.write({ 'cm-default-prompts': ['current'] });
     db.importMissing({
       'cm-default-prompts': { value: ['old'], updatedAt: 1 },
@@ -90,6 +56,7 @@ describe('state database', () => {
     db.reset();
     expect(db.entries()).toEqual({});
     expect(db.meta('legacy-import')).toBeNull();
+    await db.close();
   });
 
   it('accepts only app keys', () => {
@@ -98,12 +65,11 @@ describe('state database', () => {
       expect(STATE_KEY.test(key)).toBe(false);
   });
 
-  it('keeps attachment bytes, imported state and conflict drafts after reopening the DB', () => {
+  it('keeps attachment bytes, imported state and conflict drafts after reopening the DB', { timeout: 60_000 }, async () => {
     const dir = mkdtempSync(join(tmpdir(), 'comfymui-durable-db-'));
-    const file = join(dir, 'state.db');
-    let db = openStateDb(file);
+    let db = await openStateDb(dir);
     try {
-      const photo = db.addAttachment(
+      const photo = await db.addAttachment(
         { name: 'photo.png', mime: 'image/png', width: 640, height: 480, lastModified: 123 },
         Buffer.from('photo bytes'),
       );
@@ -118,12 +84,14 @@ describe('state database', () => {
       });
       db.importBrowser('browser-a', { 'cm-create-idea': 'second import must be ignored' });
       const epoch = db.syncMetadata().epoch;
-      db.close();
-      db = openStateDb(file);
+      const version = db.syncMetadata().version;
+      await db.close();
+      db = await openStateDb(dir);
       expect(db.syncMetadata().epoch).toBe(epoch);
+      expect(db.syncMetadata().version).toBe(version);
       expect(db.entries()['cm-create-idea'].value).toBe('server');
       expect(db.entries()['cm-create-attachment'].value).toEqual(photo);
-      expect(Buffer.from(db.attachment(photo.id)!.data as Uint8Array)).toEqual(
+      expect(Buffer.from((await db.attachment(photo.id))!.data as Uint8Array)).toEqual(
         Buffer.from('photo bytes'),
       );
       expect(db.entries()['cm-scenarios'].value).toEqual([
@@ -141,8 +109,66 @@ describe('state database', () => {
       );
       expect(db.meta('browser-import:browser-a')).toBeTruthy();
     } finally {
-      db.close();
+      await db.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('keeps stored JSON text exactly, so key order survives a reopen', { timeout: 60_000 }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'comfymui-order-db-'));
+    let db = await openStateDb(dir);
+    try {
+      db.write({ 'cm-settings': { zeta: 1, alpha: 2 } });
+      await db.close();
+      db = await openStateDb(dir);
+      expect(JSON.stringify(db.entries()['cm-settings'].value)).toBe('{"zeta":1,"alpha":2}');
+    } finally {
+      await db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves no partial change behind when a write throws', async () => {
+    const db = await openStateDb(':memory:');
+    db.write({ 'cm-settings': { steps: 20 } });
+    const version = db.syncMetadata().version;
+    expect(() =>
+      db.compareAndWrite({ 'cm-settings': { steps: 30 }, 'Bad Key': 1 }, { 'cm-settings': 1 }),
+    ).toThrow('Invalid state key');
+    expect(db.entries()['cm-settings']).toMatchObject({ value: { steps: 20 }, revision: 1 });
+    expect(db.syncMetadata().version).toBe(version);
+    await db.close();
+  });
+
+  it('stores reference images and searches them without case sensitivity', async () => {
+    const db = await openStateDb(':memory:');
+    const entry = {
+      hash: 'h1',
+      title: 'Blue Coat',
+      collection: 'Pinterest',
+      sourceUrl: 'https://example.com/a',
+      sourceSite: 'example.com',
+      mime: 'image/png',
+      width: 10,
+      height: 20,
+      data: Buffer.from('image'),
+      thumb: Buffer.from('thumb'),
+    };
+    const first = await db.addReference(entry);
+    const id = first.item!.id;
+    expect((await db.addReference(entry)).deduplicated).toBe(true);
+    const found = await db.listReferences({ query: 'blue' });
+    expect(found.total).toBe(1);
+    expect(found.items[0]).toMatchObject({ id, title: 'Blue Coat' });
+    expect(found.collections).toEqual([{ name: 'Pinterest', count: 1 }]);
+    expect(await db.updateReference(id, { collection: '' })).toMatchObject({
+      collection: '기본',
+    });
+    expect(Buffer.from((await db.referenceImage(id))!.data)).toEqual(
+      Buffer.from('image'),
+    );
+    expect(await db.deleteReferences([id, 'missing'])).toBe(1);
+    expect((await db.referenceStats()).total).toBe(0);
+    await db.close();
   });
 });

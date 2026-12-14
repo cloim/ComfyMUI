@@ -36,7 +36,7 @@ export function stateApiMiddleware(api) {
 }
 
 /**
- * @param {ReturnType<import('./state-db.mjs').openStateDb>} db
+ * @param {Awaited<ReturnType<import('./state-db.mjs').openStateDb>>} db
  * @param {{ upstream?: string, sameOrigin: (req: any) => boolean, testReset?: boolean, googlePhotosFetch?: typeof fetch, referenceFetch?: typeof fetch, referenceLookup?: any, env?: Record<string, string | undefined> }} options
  */
 export function stateApi(
@@ -96,6 +96,7 @@ export function stateApi(
           );
         }
         if (response.ok || response.status === 404) db.setMeta('legacy-import', Date.now());
+        await db.flush();
       } catch {
         /* Retry the one-time legacy file import on a later read. */
       }
@@ -124,7 +125,7 @@ export function stateApi(
       clients.delete(res);
     });
   });
-  router.post('/api/state', express.json({ limit: '8mb' }), (req, res) => {
+  router.post('/api/state', express.json({ limit: '8mb' }), async (req, res) => {
     const { values, revisions, bases, clientId, sequence, archivePrevious, conflictDrafts } =
       req.body || {};
     if (
@@ -147,14 +148,16 @@ export function stateApi(
       archivePrevious: Array.isArray(archivePrevious) ? archivePrevious : [],
       conflictDrafts: Array.isArray(conflictDrafts) ? conflictDrafts : [],
     });
+    await db.flush();
     broadcast(result.entries);
     res.status(Object.keys(result.conflicts).length ? 409 : 200).json(result);
   });
-  router.post('/api/state/resolve', express.json({ limit: '8kb' }), (req, res) => {
+  router.post('/api/state/resolve', express.json({ limit: '8kb' }), async (req, res) => {
     const { key, choice } = req.body || {};
     if (!STATE_KEY.test(key) || !['local', 'server'].includes(choice))
       return res.status(400).json({ error: { message: '겹친 변경의 선택을 확인해 주세요' } });
     db.resolveConflict(key, choice);
+    await db.flush();
     broadcast();
     res.json(snapshot());
   });
@@ -191,6 +194,7 @@ export function stateApi(
           body.photo.lastModified,
         );
       db.importBrowser(id, values, body);
+      await db.flush();
       broadcast();
       res.json(snapshot());
     } catch (error) {
@@ -216,16 +220,17 @@ export function stateApi(
       }
     },
   );
-  router.get('/api/attachments/:id', (req, res) => {
-    const file = db.attachment(req.params.id);
+  router.get('/api/attachments/:id', async (req, res) => {
+    const file = await db.attachment(req.params.id);
     if (!file)
       return res.status(404).json({ error: { message: 'DB에서 사진을 찾을 수 없습니다' } });
     res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
     res.type(file.mime).send(Buffer.from(file.data));
   });
   if (testReset)
-    router.post('/api/state/reset', (_req, res) => {
+    router.post('/api/state/reset', async (_req, res) => {
       db.reset();
+      await db.flush();
       broadcast();
       res.json({ ok: true });
     });

@@ -9,7 +9,7 @@ import { createServer as createHttpServer } from 'node:http';
 
 afterEach(() => vi.unstubAllEnvs());
 
-it('serves state and attachments in Vite', { timeout: 15_000 }, async ({ onTestFinished }) => {
+it('serves state and attachments in Vite', { timeout: 60_000 }, async ({ onTestFinished }) => {
   vi.stubEnv('STATE_DB', ':memory:');
   vi.stubEnv('STATE_TEST_RESET', '1');
   vi.stubEnv('STATE_TEST_SOURCE', undefined);
@@ -85,7 +85,7 @@ it('serves state and attachments in Vite', { timeout: 15_000 }, async ({ onTestF
 
 it(
   'forwards shared state and history to STATE_URL',
-  { timeout: 15_000 },
+  { timeout: 60_000 },
   async ({ onTestFinished }) => {
     const seen: { url?: string; forwardedHost?: string | string[] }[] = [];
     const stateServer = createHttpServer((req, res) => {

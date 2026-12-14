@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openStateDb } from '../state-db.mjs';
 
-let db: ReturnType<typeof openStateDb>;
+let db: Awaited<ReturnType<typeof openStateDb>>;
 let offline = false;
-beforeEach(() => {
+beforeEach(async () => {
   vi.resetModules();
+  db = await openStateDb(':memory:');
   vi.useFakeTimers();
   offline = false;
-  db = openStateDb(':memory:');
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {
@@ -26,11 +26,11 @@ beforeEach(() => {
     }),
   );
 });
-afterEach(() => {
+afterEach(async () => {
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.unstubAllGlobals();
-  db.close();
+  await db.close();
 });
 
 describe('DB state synchronization', () => {

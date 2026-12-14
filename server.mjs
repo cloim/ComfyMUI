@@ -13,11 +13,13 @@ import { imageUrlImportMiddleware } from './image-url-import.mjs';
 
 const app = express();
 const upstream = process.env.COMFY_URL || 'http://127.0.0.1:8188';
-const statePath = process.env.STATE_DB || resolve('data/comfymui.db');
-// With STATE_URL another server owns the database and the output history, so every app
-// server (Docker, dev) shows the same state and records, and changes arrive live.
+// DATABASE_URL points to the shared PostgreSQL (comfymui-db). Without it the server keeps
+// its state in an embedded PostgreSQL folder (STATE_DB, default data/pglite).
+const statePath = process.env.STATE_DB || resolve('data/pglite');
+// With STATE_URL another app server owns the database and the output history, so every
+// app server (Docker, dev) shows the same state and records, and changes arrive live.
 const stateUrl = process.env.STATE_URL?.replace(/\/+$/, '') || '';
-const stateDb = stateUrl ? undefined : openStateDb(statePath);
+const stateDb = stateUrl ? undefined : await openStateDb(process.env.DATABASE_URL || statePath);
 if (stateUrl) {
   app.use(
     createProxyMiddleware({

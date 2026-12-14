@@ -14,7 +14,7 @@ async function makePng(color: { r: number; g: number; b: number }, width = 200, 
 }
 
 async function startTestServer(opts: { referenceFetch?: typeof fetch } = {}) {
-  const db = openStateDb(':memory:');
+  const db = await openStateDb(':memory:');
   const router = stateApi(db, {
     upstream: 'http://127.0.0.1:0',
     sameOrigin: sameStateOrigin,
@@ -38,7 +38,7 @@ async function startTestServer(opts: { referenceFetch?: typeof fetch } = {}) {
     close: async () => {
       router.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
-      db.close();
+      await db.close();
     },
   };
 }
