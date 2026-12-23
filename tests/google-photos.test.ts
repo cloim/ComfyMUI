@@ -7,6 +7,7 @@ import {
   isGoogleUserContentUrl,
   isValidGoogleRedirectUri,
   parseDurationSeconds,
+  safeReturnPath,
 } from '../google-photos.mjs';
 
 const PNG_BYTES = Buffer.from(
@@ -379,5 +380,40 @@ describe('Google Photos Picker OAuth and API integration', () => {
     });
     expect(authRes.status).toBe(400);
     expect((await authRes.json()).error.message).toContain('HTTPS');
+  });
+
+  it('keeps the account when Google is unreachable and drops it only when the token is refused', async ({
+    onTestFinished,
+  }) => {
+    let answer: () => Response = () => {
+      throw new TypeError('fetch failed');
+    };
+    const srv = await startTestServer((async () => answer()) as typeof fetch, {
+      GOOGLE_PHOTOS_CLIENT_ID: 'demo.apps.googleusercontent.com',
+      GOOGLE_PHOTOS_CLIENT_SECRET: 'demo',
+    });
+    onTestFinished(() => srv.close());
+    srv.db.setMeta(
+      'google-photos-token',
+      JSON.stringify({ accessToken: 'old', refreshToken: 'keep', expiresAt: 1 }),
+    );
+    const start = () => fetch(`${srv.base}/api/google-photos/sessions`, { method: 'POST' });
+    const connected = async () =>
+      (await (await fetch(`${srv.base}/api/google-photos/status`)).json()).connected;
+
+    expect((await start()).status).toBe(503);
+    expect(await connected()).toBe(true);
+    answer = () => Response.json({ error: 'backend_error' }, { status: 500 });
+    expect((await start()).status).toBe(503);
+    expect(await connected()).toBe(true);
+    answer = () => Response.json({ error: 'invalid_grant' }, { status: 400 });
+    expect((await start()).status).toBe(401);
+    expect(await connected()).toBe(false);
+  });
+
+  it('returns to pages of this app only', () => {
+    expect(safeReturnPath('/create?x=1#y')).toBe('/create?x=1#y');
+    for (const path of ['//evil.example', '/\\\\evil.example', '/.//evil.example', 'https://evil.example/', null])
+      expect(safeReturnPath(path)).toBe('/settings?tab=connection');
   });
 });

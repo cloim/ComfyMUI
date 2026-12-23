@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { createServer } from 'node:http';
+import { gzipSync } from 'node:zlib';
 import {
+  fetchPinned,
+  readLimitedBytes,
   assertPublicUrl,
   extractHttpUrl,
   extractImageUrlsFromHtml,
@@ -45,6 +49,49 @@ describe('image URL import', () => {
         { address: '192.168.0.2', family: 4 },
       ]) as unknown as Parameters<typeof assertPublicUrl>[1]),
     ).rejects.toThrow(/사설/);
+  });
+
+  it('recognizes private addresses in every notation and keeps public ones open', () => {
+    for (const address of [
+      '10.0.0.1',
+      '100.64.0.1',
+      '169.254.169.254',
+      '0.0.0.0',
+      '::1',
+      '::ffff:127.0.0.1',
+      '::ffff:7f00:1',
+      '64:ff9b::7f00:1',
+      '2002:7f00:1::',
+      'fd00::1',
+      'fe80::1',
+      'not an address',
+    ])
+      expect(isPrivateIp(address), address).toBe(true);
+    for (const address of ['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111'])
+      expect(isPrivateIp(address), address).toBe(false);
+  });
+
+  it('connects to the checked address only, unpacks the body and stops at the size limit', async () => {
+    const server = createServer((req, res) => {
+      res.setHeader('Content-Encoding', 'gzip');
+      res.end(gzipSync(`${req.headers.host} ${'y'.repeat(5000)}`));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as { port: number };
+    try {
+      // The name does not exist, so an answer proves that DNS was not asked again.
+      const get = () =>
+        fetchPinned(`http://rebind.invalid:${port}/`, {
+          headers: {},
+          signal: AbortSignal.timeout(5000),
+          addresses: [{ address: '127.0.0.1', family: 4 }],
+        });
+      expect(await (await get()).text()).toBe(`rebind.invalid:${port} ${'y'.repeat(5000)}`);
+      await expect(readLimitedBytes(await get(), 1000)).rejects.toThrow();
+    } finally {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 
   it('extracts Pinterest originals ahead of sized variants and ignores CSS icons and avatars', () => {

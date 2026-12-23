@@ -1,5 +1,9 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
-import { isIP } from 'node:net';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { BlockList, isIP } from 'node:net';
+import { Readable } from 'node:stream';
+import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 
 const MAX_REDIRECTS = 6;
 const MAX_HTML_BYTES = 2 * 1024 * 1024;
@@ -40,41 +44,58 @@ export function extractHttpUrl(input) {
   return parsed;
 }
 
+const reserved = new BlockList();
+for (const [net, prefix] of [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10],
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.0.2.0', 24],
+  ['192.88.99.0', 24],
+  ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
+  ['198.51.100.0', 24],
+  ['203.0.113.0', 24],
+  ['224.0.0.0', 3],
+])
+  reserved.addSubnet(net, prefix, 'ipv4');
+// Public IPv6 addresses are all in 2000::/3. What is outside, and the ranges inside that
+// carry another address (Teredo, 6to4) or are not routed, is refused.
+const publicV6 = new BlockList();
+publicV6.addSubnet('2000::', 3, 'ipv6');
+const specialV6 = new BlockList();
+specialV6.addSubnet('2001::', 23, 'ipv6');
+specialV6.addSubnet('2001:db8::', 32, 'ipv6');
+specialV6.addSubnet('2002::', 16, 'ipv6');
+specialV6.addSubnet('3fff::', 20, 'ipv6');
+
 export function isPrivateIp(address) {
   const raw = String(address || '')
     .trim()
-    .toLowerCase();
-  if (!raw) return true;
-  if (raw.startsWith('::ffff:')) {
-    const mapped = raw.slice('::ffff:'.length);
-    if (isIP(mapped) === 4) return isPrivateIp(mapped);
-  }
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/%.*$/, '');
   const version = isIP(raw);
-  if (version === 4) {
-    const [a, b] = raw.split('.').map(Number);
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 192 && b === 0) return true;
-    if (a === 198 && (b === 18 || b === 19)) return true;
-    if (a >= 224) return true;
-    return false;
-  }
+  if (version === 4) return reserved.check(raw, 'ipv4');
   if (version === 6) {
-    if (raw === '::' || raw === '::1') return true;
-    const first = parseInt(raw.split(':')[0] || '0', 16);
-    if ((first & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
-    if ((first & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
-    if ((first & 0xff00) === 0xff00) return true; // ff00::/8 multicast
-    return false;
+    // The URL parser writes every form of a mapped address the same way (::ffff:7f00:1).
+    const canonical = new URL(`http://[${raw}]`).hostname.slice(1, -1);
+    const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(canonical);
+    if (mapped) {
+      const [high, low] = [mapped[1], mapped[2]].map((part) => parseInt(part, 16));
+      return reserved.check(`${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`, 'ipv4');
+    }
+    return !publicV6.check(canonical, 'ipv6') || specialV6.check(canonical, 'ipv6');
   }
   return true;
 }
 
+// Returns the checked addresses of the host, so the request can connect to exactly those.
 export async function assertPublicUrl(url, lookup = dnsLookup) {
-  const host = url.hostname.toLowerCase();
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
   if (
     !host ||
     host === 'localhost' ||
@@ -88,7 +109,7 @@ export async function assertPublicUrl(url, lookup = dnsLookup) {
     if (isPrivateIp(host)) {
       throw new ImportImageError('로컬 또는 사설 IP 주소는 불러올 수 없어요', 400);
     }
-    return;
+    return [{ address: host, family: isIP(host) }];
   }
   let records;
   try {
@@ -104,6 +125,59 @@ export async function assertPublicUrl(url, lookup = dnsLookup) {
       throw new ImportImageError('로컬 또는 사설 네트워크로 연결되는 링크는 불러올 수 없어요', 400);
     }
   }
+  return records.map((record) => ({
+    address: record.address,
+    family: record.family || isIP(record.address),
+  }));
+}
+
+// fetch() would look the name up again and could get another address than the checked one
+// (DNS rebinding). This connects to the checked addresses only.
+export function fetchPinned(href, { headers, signal, addresses, method = 'GET' }) {
+  const url = new URL(href);
+  const secure = url.protocol === 'https:';
+  return new Promise((resolve, reject) => {
+    const request = (secure ? httpsRequest : httpRequest)(
+      url,
+      {
+        method,
+        signal,
+        agent: false,
+        headers: { 'Accept-Encoding': 'gzip, deflate, br', ...headers },
+        lookup: (_host, options, done) =>
+          options?.all ? done(null, addresses) : done(null, addresses[0].address, addresses[0].family),
+      },
+      (message) => {
+        const status = message.statusCode || 502;
+        const responseHeaders = new Headers();
+        for (let i = 0; i < message.rawHeaders.length; i += 2) {
+          try {
+            responseHeaders.append(message.rawHeaders[i], message.rawHeaders[i + 1]);
+          } catch {
+            /* A malformed header is not needed here. */
+          }
+        }
+        if ([204, 205, 304].includes(status)) {
+          message.resume();
+          return resolve(new Response(null, { status, headers: responseHeaders }));
+        }
+        const encoding = String(message.headers['content-encoding'] || '').toLowerCase();
+        const decoder = { gzip: createGunzip, 'x-gzip': createGunzip, deflate: createInflate, br: createBrotliDecompress }[encoding]?.();
+        let body = message;
+        if (decoder) {
+          // The length belongs to the compressed bytes; the reader counts the real ones.
+          responseHeaders.delete('content-length');
+          responseHeaders.delete('content-encoding');
+          message.on('error', (error) => decoder.destroy(error));
+          decoder.on('close', () => message.destroy());
+          body = message.pipe(decoder);
+        }
+        resolve(new Response(Readable.toWeb(body), { status, headers: responseHeaders }));
+      },
+    );
+    request.on('error', reject);
+    request.end();
+  });
 }
 
 export function isPinterestHost(hostname) {
@@ -240,7 +314,7 @@ export function extractImageUrlsFromHtml(html, pageUrl) {
   return candidates;
 }
 
-async function readLimitedBytes(response, maxBytes) {
+export async function readLimitedBytes(response, maxBytes) {
   const length = Number(response.headers.get('content-length') || 0);
   if (length > maxBytes) {
     throw new ImportImageError('20MB 이하의 이미지만 불러올 수 있어요', 413);
@@ -303,7 +377,7 @@ function pinterestCookieHeader(targetUrl, explicitCookie) {
   if (!raw) return '';
   try {
     const host = (targetUrl instanceof URL ? targetUrl : new URL(targetUrl)).hostname.toLowerCase();
-    if (/^(?:[a-z0-9-]+\.)*pinterest(?:\.co)?\.[a-z]{2,}$/i.test(host)) return raw;
+    if (/^(?:[a-z0-9-]+\.)*pinterest\.(?:com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$/.test(host)) return raw;
   } catch {
     return '';
   }
@@ -317,13 +391,15 @@ async function fetchSafely(
   let current = initialUrl instanceof URL ? initialUrl : new URL(initialUrl);
   const visitedUrls = [current.href];
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    await assertPublicUrl(current, lookup);
+    const addresses = await assertPublicUrl(current, lookup);
     const mergedHeaders = {
       'User-Agent': BROWSER_UA,
       Accept: accept,
       'Accept-Language': 'ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7',
       ...extraHeaders,
     };
+    // Pinterest session cookies stay with Pinterest when a redirect leaves it.
+    if (!isPinterestHost(current.hostname)) delete mergedHeaders.Cookie;
     const pinCookie = pinterestCookieHeader(current, pinterestCookie);
     if (pinCookie && !mergedHeaders.Cookie) {
       mergedHeaders.Cookie = pinCookie;
@@ -335,8 +411,10 @@ async function fetchSafely(
         ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)])
         : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       headers: mergedHeaders,
+      addresses,
     });
     if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => {});
       const location = response.headers.get('location');
       if (!location) throw new ImportImageError('리다이렉트 주소를 찾을 수 없어요', 502);
       current = new URL(location, current);
@@ -363,7 +441,7 @@ async function normalizeImageBuffer(buffer, headerType) {
   }
   if (CONVERTIBLE_IMAGE_TYPES.has(detected)) {
     const sharp = (await import('sharp')).default;
-    const png = await sharp(buffer).png().toBuffer();
+    const png = await sharp(buffer, { limitInputPixels: 50_000_000 }).png().toBuffer();
     if (png.length > MAX_IMAGE_BYTES) {
       throw new ImportImageError('변환된 이미지가 20MB를 초과해요', 413);
     }
@@ -586,11 +664,11 @@ const PINTEREST_PRIVATE_ERROR =
 // into verified JPG/PNG/WebP bytes.
 /**
  * @param {string} rawInput
- * @param {{ fetchImpl?: typeof fetch, lookup?: typeof dnsLookup, signal?: AbortSignal, pinterestCookie?: string }} [options]
+ * @param {{ fetchImpl?: any, lookup?: typeof dnsLookup, signal?: AbortSignal, pinterestCookie?: string }} [options]
  */
 export async function importImageFromUrl(
   rawInput,
-  { fetchImpl = fetch, lookup = dnsLookup, signal, pinterestCookie } = {},
+  { fetchImpl = fetchPinned, lookup = dnsLookup, signal, pinterestCookie } = {},
 ) {
   const initialUrl = extractHttpUrl(rawInput);
   const opts = { fetchImpl, lookup, signal, pinterestCookie };

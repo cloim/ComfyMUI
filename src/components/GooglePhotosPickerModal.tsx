@@ -40,6 +40,13 @@ export function GooglePhotosPickerModal({
   const [error, setError] = useState('');
   const sessionRef = useRef<GooglePhotosSession | null>(null);
   const importingRef = useRef(false);
+  // Changes when the dialog closes or starts over, so work begun before that stops quietly.
+  const runRef = useRef(0);
+  // A failed start waits for the user instead of asking Google again at once.
+  const startedRef = useRef(false);
+  // The parent passes new functions on every render; they must not restart the session.
+  const callbacks = useRef({ onClose, onSelectFiles });
+  callbacks.current = { onClose, onSelectFiles };
 
   const connected = Boolean(status?.connected);
 
@@ -55,6 +62,7 @@ export function GooglePhotosPickerModal({
     async (sessionId: string, picked: GooglePhotosMediaItem[]) => {
       if (importingRef.current) return;
       importingRef.current = true;
+      const run = runRef.current;
       setPhase('importing');
       setError('');
       try {
@@ -78,30 +86,38 @@ export function GooglePhotosPickerModal({
               : 'Google 포토에서 원본 사진을 불러오는 중이에요...',
           );
           const file = await downloadGooglePhotosMediaFile(sessionId, targets[i].id);
+          if (run !== runRef.current) return;
           files.push(file);
         }
 
         setProgressText('ComfyUI에 업로드하는 중이에요...');
-        const ok = await onSelectFiles(files);
+        const ok = await callbacks.current.onSelectFiles(files);
+        if (run !== runRef.current) return;
         if (ok) {
           cleanupSession();
-          onClose();
+          callbacks.current.onClose();
         } else {
           setPhase('review');
         }
       } catch (err) {
+        if (run !== runRef.current) return;
         setError((err as Error).message || '선택한 Google 포토 이미지를 불러오지 못했어요');
         setPhase('review');
       } finally {
-        setProgressText('');
-        importingRef.current = false;
+        if (run === runRef.current) {
+          setProgressText('');
+          importingRef.current = false;
+        }
       }
     },
-    [cleanupSession, maxItems, onClose, onSelectFiles],
+    [cleanupSession, maxItems],
   );
 
   const startNewSession = useCallback(async () => {
     cleanupSession();
+    const run = ++runRef.current;
+    startedRef.current = true;
+    importingRef.current = false;
     setError('');
     setItems([]);
     setSkippedVideos(0);
@@ -109,10 +125,15 @@ export function GooglePhotosPickerModal({
     setPhase('creating');
     try {
       const created = await createGooglePhotosSession(Math.max(1, maxItems));
+      if (run !== runRef.current) {
+        void deleteGooglePhotosSession(created.id);
+        return;
+      }
       sessionRef.current = created;
       setSession(created);
       setPhase('waiting');
     } catch (err) {
+      if (run !== runRef.current) return;
       setError((err as Error).message || 'Google 포토 피커 세션을 시작하지 못했어요');
       setPhase('idle');
     }
@@ -120,6 +141,8 @@ export function GooglePhotosPickerModal({
 
   useEffect(() => {
     if (!open) {
+      runRef.current++;
+      startedRef.current = false;
       cleanupSession();
       setSession(null);
       setPhase('idle');
@@ -135,21 +158,25 @@ export function GooglePhotosPickerModal({
   }, [open, refreshStatus, cleanupSession]);
 
   useEffect(() => {
-    if (!open || !connected || phase !== 'idle' || sessionRef.current) return;
+    if (!open || !connected || phase !== 'idle' || startedRef.current) return;
     void startNewSession();
   }, [open, connected, phase, startNewSession]);
 
   const checkSessionOnce = useCallback(async () => {
     const active = sessionRef.current;
     if (!active?.id || importingRef.current) return;
+    const run = runRef.current;
     try {
       const next = await fetchGooglePhotosSession(active.id);
+      if (run !== runRef.current) return;
       setSession(next);
       if (next.mediaItemsSet) {
         const res = await fetchGooglePhotosMediaItems(next.id, { pageSize: 50 });
+        if (run !== runRef.current) return;
         await importPickedItems(next.id, res.items);
       }
     } catch (err) {
+      if (run !== runRef.current) return;
       setError((err as Error).message || 'Google 포토 선택 상태를 확인하지 못했어요');
     }
   }, [importPickedItems]);

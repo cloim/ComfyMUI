@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import express from 'express';
+import { readLimitedBytes } from './image-url-import.mjs';
 
 const GOOGLE_OAUTH_BASE = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
@@ -273,7 +274,7 @@ async function normalizeDownloadedImage(buffer, headerType) {
   if (CONVERTIBLE_IMAGE_TYPES.has(detected)) {
     try {
       const sharp = (await import('sharp')).default;
-      const png = await sharp(buffer).png().toBuffer();
+      const png = await sharp(buffer, { limitInputPixels: 50_000_000 }).png().toBuffer();
       if (png.length > MAX_IMAGE_BYTES) {
         throw new GooglePhotosError('변환된 이미지가 20MB를 초과해요', 413, 'too_large');
       }
@@ -355,10 +356,13 @@ export function createGooglePhotosClient(db, { fetchImpl = fetch, env = process.
     if (!response.ok || !payload?.access_token) {
       const detail =
         payload?.error_description || payload?.error || payload?.message || `HTTP ${response.status}`;
+      // Google refuses a revoked or expired grant with 400/401. Anything else (429, 5xx,
+      // an unreadable answer) says nothing about the saved connection.
+      const rejected = response.status === 400 || response.status === 401;
       throw new GooglePhotosError(
         `Google 인증 토큰 발급에 실패했어요: ${detail}`,
         502,
-        'token_exchange_failed',
+        rejected ? 'token_rejected' : 'token_exchange_failed',
       );
     }
     const now = Date.now();
@@ -403,6 +407,13 @@ export function createGooglePhotosClient(db, { fetchImpl = fetch, env = process.
         saveToken(merged);
         return merged;
       } catch (err) {
+        // A network failure must not disconnect the account; the next request tries again.
+        if (err?.code !== 'token_rejected')
+          throw new GooglePhotosError(
+            'Google에 연결하지 못했어요. 잠시 후 다시 시도해 주세요',
+            503,
+            'token_refresh_unavailable',
+          );
         clearToken();
         throw new GooglePhotosError(
           'Google 포토 연결이 만료되었어요. 설정 > 연결에서 다시 연결해 주세요',
@@ -621,12 +632,11 @@ export function createGooglePhotosClient(db, { fetchImpl = fetch, env = process.
         'media_download_failed',
       );
     }
-    const contentLength = Number(response.headers.get('content-length') || 0);
-    if (contentLength > MAX_IMAGE_BYTES) {
-      throw new GooglePhotosError('20MB 이하의 이미지만 불러올 수 있어요', 413, 'too_large');
-    }
-    const buffer = Buffer.from(await response.arrayBuffer());
-    if (buffer.length > MAX_IMAGE_BYTES) {
+    let buffer;
+    try {
+      buffer = await readLimitedBytes(response, MAX_IMAGE_BYTES);
+    } catch (err) {
+      if (err?.status !== 413) throw err;
       throw new GooglePhotosError('20MB 이하의 이미지만 불러올 수 있어요', 413, 'too_large');
     }
     return {
@@ -697,11 +707,17 @@ export function createGooglePhotosClient(db, { fetchImpl = fetch, env = process.
   };
 }
 
-function safeReturnPath(raw) {
+export function safeReturnPath(raw) {
   if (typeof raw !== 'string') return '/settings?tab=connection';
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return '/settings?tab=connection';
-  return trimmed;
+  // Resolving first catches forms such as `/.//host`, which a browser reads as `//host`.
+  try {
+    const url = new URL(raw.trim(), 'http://localhost');
+    const path = `${url.pathname}${url.search}${url.hash}`;
+    if (url.origin === 'http://localhost' && /^\/(?![/\\])/.test(path)) return path;
+  } catch {
+    /* Use the settings page. */
+  }
+  return '/settings?tab=connection';
 }
 
 function appendQuery(path, params) {
@@ -765,7 +781,7 @@ export function googlePhotosApi(db, { sameOrigin, fetchImpl = fetch, env = proce
     },
   );
 
-  router.get('/api/google-photos/auth', (req, res) => {
+  router.get('/api/google-photos/auth', checkOrigin, (req, res) => {
     const config = getGooglePhotosConfig(db, env);
     if (!config.configured) {
       const message = 'Google Client ID와 Client Secret을 먼저 저장해 주세요';
