@@ -79,7 +79,7 @@ test('progress bursts coalesce history saves while preserving editable prompt fo
   let historyWrites = 0;
   page.on('request', (request) => {
     if (
-      new URL(request.url()).pathname === '/api/state' &&
+      ['/api/state', '/api/state/patch'].includes(new URL(request.url()).pathname) &&
       request.method() === 'POST' &&
       'cm-jobs' in (request.postDataJSON()?.values || {})
     )

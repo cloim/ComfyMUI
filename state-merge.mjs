@@ -1,4 +1,58 @@
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
+
+// Record lists saved as changes only. A job keeps its whole workflow graph, so sending the
+// full list on every progress update would move megabytes each second.
+export const LIST_KEYS = ['cm-jobs', 'cm-downloads'];
+// Objects merged field by field: two devices changing different fields do not conflict.
+export const FIELD_KEYS = [
+  'cm-settings',
+  'cm-modal-geometry',
+  'cm-gallery-view',
+  'cm-power',
+  'cm-workflow-inputs',
+];
+// Only these keys are merged against the value the edit started from.
+export const BASE_KEYS = [...LIST_KEYS, ...FIELD_KEYS, 'cm-scenarios'];
+
+const recordTime = (item) => item.createdAt ?? item.startedAt ?? 0;
+const byNewest = (a, b) => recordTime(b) - recordTime(a);
+
+const idMap = (list) => {
+  if (!Array.isArray(list)) return null;
+  const map = new Map();
+  for (const item of list) {
+    if (!item || typeof item.id !== 'string' || map.has(item.id)) return null;
+    map.set(item.id, item);
+  }
+  return map;
+};
+
+// The changes that turn `from` into `to`, or null when the records cannot be told apart.
+export function diffList(from, to) {
+  const [before, after] = [idMap(from), idMap(to)];
+  if (!before || !after) return null;
+  return {
+    upsert: to.filter((item) => !same(before.get(item.id), item)),
+    remove: from.filter((item) => !after.has(item.id)).map((item) => item.id),
+  };
+}
+
+export function applyListPatch(list, patch) {
+  const removed = new Set(patch.remove);
+  const changed = new Map(patch.upsert.map((item) => [item.id, item]));
+  const next = [];
+  for (const item of list) {
+    if (removed.has(item.id)) continue;
+    next.push(changed.get(item.id) ?? item);
+    changed.delete(item.id);
+  }
+  const added = [...changed.values()];
+  if (!added.length) return next;
+  // Jobs are listed newest first; downloads keep the order they were started in.
+  return added.some((item) => item.createdAt)
+    ? [...added, ...next].sort(byNewest)
+    : [...next, ...added];
+}
 
 export function mergeById(base, local, server, limit = Infinity) {
   if (!Array.isArray(base) || !Array.isArray(local) || !Array.isArray(server)) return null;
@@ -50,9 +104,7 @@ export function mergeJobs(base = [], local, server) {
     }
     if (next) result.push(next);
   }
-  return result.sort(
-    (a, b) => (b.createdAt ?? b.startedAt ?? 0) - (a.createdAt ?? a.startedAt ?? 0),
-  );
+  return result.sort(byNewest);
 }
 
 export function mergeFields(base = {}, local, server) {

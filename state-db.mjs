@@ -8,7 +8,15 @@
 // stored. Image bytes (attachments, reference library) are read from the database directly.
 import { randomUUID } from 'node:crypto';
 import { openDatabase } from './db-client.mjs';
-import { mergeById, mergeJobs, mergeFields } from './state-merge.mjs';
+import {
+  FIELD_KEYS,
+  LIST_KEYS,
+  applyListPatch,
+  diffList,
+  mergeById,
+  mergeFields,
+  mergeJobs,
+} from './state-merge.mjs';
 
 export const STATE_KEY = /^cm-[a-z0-9-]{1,60}$/;
 
@@ -76,6 +84,10 @@ const formatRefRow = (row) =>
       }
     : null;
 
+// The parsed value is kept with its row until the row is replaced. Callers only read it.
+const valueOf = (row) => (row.parsed === undefined ? (row.parsed = JSON.parse(row.value)) : row.parsed);
+const likePattern = (text) => `%${text.replace(/[\\%_]/g, '\\$&')}%`;
+
 /**
  * @param {string} target A postgres:// URL (shared comfymui-db) or a folder for the
  *   embedded PostgreSQL (PGlite). ':memory:' keeps everything in memory for tests.
@@ -85,7 +97,8 @@ export async function openStateDb(target) {
   await db.claimOwner('comfymui-state-owner');
   await db.exec(SCHEMA_SQL);
 
-  /** @type {Map<string, { value: string, updated_at: number, revision: number }>} */
+  /** @typedef {{ value: string, updated_at: number, revision: number, parsed?: any }} Row */
+  /** @type {Map<string, Row>} */
   const state = new Map();
   /** @type {Map<string, string>} */
   const meta = new Map();
@@ -153,7 +166,7 @@ export async function openStateDb(target) {
 
   // Runs a change on a staged copy, so a change that throws leaves no partial state behind.
   function transaction(work) {
-    /** @type {Map<string, { value: string, updated_at: number, revision: number }>} */
+    /** @type {Map<string, Row>} */
     const stagedState = new Map();
     /** @type {Map<string, string>} */
     const stagedMeta = new Map();
@@ -178,7 +191,8 @@ export async function openStateDb(target) {
         }
       },
       saveMetadata(key, value) {
-        ctx.putMeta(key, JSON.stringify(value));
+        const text = JSON.stringify(value);
+        if (text !== ctx.metaValue(key)) ctx.putMeta(key, text);
       },
       archiveConflict(item) {
         ctx.saveMetadata('sync-archive', [item, ...ctx.metadata('sync-archive', [])].slice(0, 1000));
@@ -191,19 +205,29 @@ export async function openStateDb(target) {
     return result;
   }
 
+  // Every answer carries this, and the archive can hold many drafts, so an unchanged text is
+  // not parsed again. The result is only read.
+  /** @type {Map<string, { text: string | undefined, value: any }>} */
+  const parsedMeta = new Map();
   const metadata = (key, fallback) => {
+    const text = meta.get(key);
+    const cached = parsedMeta.get(key);
+    if (cached && cached.text === text) return cached.value ?? fallback;
+    let value = null;
     try {
-      return JSON.parse(meta.get(key) ?? 'null') ?? fallback;
+      value = JSON.parse(text ?? 'null');
     } catch {
-      return fallback;
+      /* Broken metadata counts as empty. */
     }
+    parsedMeta.set(key, { text, value });
+    return value ?? fallback;
   };
   const syncMetadata = () => ({
     epoch: meta.get('state-epoch'),
     version: Number(meta.get('state-version') || 0),
     syncConflicts: metadata('sync-conflicts', []).map((item) => {
       const row = state.get(item.key);
-      return row ? { ...item, server: JSON.parse(row.value), revision: row.revision } : item;
+      return row ? { ...item, server: valueOf(row), revision: row.revision } : item;
     }),
     syncArchive: metadata('sync-archive', []).slice(0, 20),
   });
@@ -219,6 +243,9 @@ export async function openStateDb(target) {
   return {
     kind: db.kind,
     flush,
+    async ping() {
+      await db.query('SELECT 1');
+    },
     async close() {
       await flush().catch(() => {});
       await db.close();
@@ -306,7 +333,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
         clauses.push(`collection = $${params.length}`);
       }
       if (query) {
-        params.push(`%${query}%`);
+        params.push(likePattern(query));
         const n = params.length;
         clauses.push(
           `(title ILIKE $${n} OR collection ILIKE $${n} OR source_site ILIKE $${n} OR source_url ILIKE $${n})`,
@@ -389,19 +416,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
       return rowCount > 0;
     },
     async deleteReferences(ids) {
-      return db.tx(async (q) => {
-        let deleted = 0;
-        for (const id of ids) {
-          deleted += (
-            await q(
-              `DELETE FROM reference_images
- WHERE id = $1`,
-              [id],
-            )
-          ).rowCount;
-        }
-        return deleted;
-      });
+      const { rowCount } = await db.query(
+        `DELETE FROM reference_images
+ WHERE id = ANY($1::text[])`,
+        [ids],
+      );
+      return rowCount;
     },
     // { key: { value, updatedAt, revision } }
     entries() {
@@ -410,7 +430,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
       for (const [key, row] of state) {
         try {
           out[key] = {
-            value: JSON.parse(row.value),
+            value: valueOf(row),
             updatedAt: row.updated_at,
             revision: row.revision,
           };
@@ -430,11 +450,19 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
     },
     // Each key is checked under the same write lock. An outdated client can never
     // overwrite a row; non-conflicting keys from the request still make progress.
+    // `options.partial` names record lists sent as changed records only. `patches` holds
+    // what changed in each record list, and `resend` the lists needed in full because the
+    // database has no list to change.
     compareAndWrite(values, revisions, options = {}) {
       /** @type {Record<string, { value: unknown, updatedAt: number, revision: number }>} */
       const entries = {};
       /** @type {Record<string, { value: unknown, updatedAt: number, revision: number }>} */
       const conflicts = {};
+      /** @type {Record<string, { baseRevision: number, upsert: any[], remove: string[] }>} */
+      const patches = {};
+      /** @type {string[]} */
+      const resend = [];
+      const archiveBefore = meta.get('sync-archive');
       transaction((t) => {
         const writers = t.metadata('state-writers', {});
         let active = t.metadata('sync-conflicts', []);
@@ -442,8 +470,14 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
           if (!STATE_KEY.test(key)) throw new Error('Invalid state key');
           const row = t.row(key);
           const revision = row?.revision ?? 0;
-          const server = row ? JSON.parse(row.value) : null;
+          const server = row ? valueOf(row) : null;
           const writer = writers[key];
+          const partial = LIST_KEYS.includes(key) && options.partial?.includes(key);
+          if (partial && !diffList(server, [])) {
+            resend.push(key);
+            continue;
+          }
+          if (LIST_KEYS.includes(key)) patches[key] = { baseRevision: revision, upsert: [], remove: [] };
           if (
             typeof options.clientId === 'string' &&
             Number.isSafeInteger(options.sequence) &&
@@ -472,7 +506,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
             continue;
           }
           let next = value;
-          if (!Number.isSafeInteger(revisions?.[key]) || revisions[key] !== revision) {
+          if (partial) {
+            const merged = mergeJobs(options.bases?.[key] ?? [], value, server);
+            const change = merged && diffList(server, merged);
+            if (!change) throw new Error('Invalid record list');
+            next = applyListPatch(server, change);
+          } else if (!Number.isSafeInteger(revisions?.[key]) || revisions[key] !== revision) {
             if (JSON.stringify(value) === JSON.stringify(server)) {
               entries[key] = { value: server, updatedAt: row?.updated_at ?? 0, revision };
               continue;
@@ -480,11 +519,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
             const merged =
               key === 'cm-scenarios'
                 ? mergeById(options.bases?.[key] ?? [], value, server)
-                : ['cm-jobs', 'cm-downloads'].includes(key)
+                : LIST_KEYS.includes(key)
                   ? mergeJobs(options.bases?.[key] ?? [], value, server)
-                  : ['cm-settings', 'cm-modal-geometry', 'cm-gallery-view', 'cm-power'].includes(
-                        key,
-                      )
+                  : FIELD_KEYS.includes(key)
                     ? mergeFields(options.bases?.[key] ?? {}, value, server)
                     : null;
             if (merged !== null) next = merged;
@@ -516,6 +553,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
             t.archiveConflict({ key, local: server, server: next, revision, detectedAt: updatedAt });
           t.upsert(key, JSON.stringify(next), updatedAt);
           entries[key] = { value: next, updatedAt, revision: revision + 1 };
+          const patch = LIST_KEYS.includes(key) && diffList(server ?? [], next);
+          if (patch) patches[key] = { baseRevision: revision, ...patch };
+          else delete patches[key];
           if (typeof options.clientId === 'string' && Number.isSafeInteger(options.sequence))
             writers[key] = {
               id: options.clientId,
@@ -531,7 +571,14 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
         t.saveMetadata('state-writers', writers);
         t.saveMetadata('sync-conflicts', active);
       });
-      return { entries, conflicts, ...syncMetadata() };
+      return {
+        entries,
+        conflicts,
+        patches,
+        resend,
+        archiveChanged: meta.get('sync-archive') !== archiveBefore,
+        ...syncMetadata(),
+      };
     },
     resolveConflict(key, choice) {
       transaction((t) => {
@@ -539,7 +586,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
         const item = active.find((candidate) => candidate.key === key);
         if (!item) return;
         const row = t.row(key);
-        const server = row ? JSON.parse(row.value) : null;
+        const server = row ? valueOf(row) : null;
         t.archiveConflict({ ...item, server, revision: row?.revision ?? 0 });
         if (choice === 'local') t.upsert(key, JSON.stringify(item.local), Date.now());
         t.saveMetadata(

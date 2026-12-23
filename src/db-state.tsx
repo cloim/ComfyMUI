@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from
 import {
   getStateStatus,
   readState,
+  sameValue,
   queueServerWrite,
   startStateSync,
   subscribeState,
@@ -19,13 +20,13 @@ export function useDatabaseState<T>(
   );
   const value = useMemo(() => (options?.migrate ? options.migrate(raw) : raw), [raw]);
   useEffect(() => {
-    if (JSON.stringify(value) !== JSON.stringify(raw)) queueServerWrite(key, value, raw);
+    if (!sameValue(value, raw)) queueServerWrite(key, value, raw);
   }, [key, raw, value]);
   const setValue = (update: T | ((current: T) => T)) => {
     const stored = readState<T>(key, fallback.current);
     const current = options?.migrate ? options.migrate(stored) : stored;
     const next = typeof update === 'function' ? (update as (current: T) => T)(current) : update;
-    if (JSON.stringify(next) !== JSON.stringify(stored)) queueServerWrite(key, next, stored);
+    if (!sameValue(next, stored)) queueServerWrite(key, next, stored);
   };
   return [value, setValue] as const;
 }

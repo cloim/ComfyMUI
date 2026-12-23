@@ -4,10 +4,12 @@ test.beforeEach(async ({ request }) => {
   expect((await request.post('/api/state/reset')).ok()).toBe(true);
 });
 
+// Saves go to /api/state or, with changed records only, to /api/state/patch.
+const STATE_URL = /\/api\/state(\/patch)?$/;
 const blockWrites = (route: Route) =>
   route.request().method() === 'POST' ? route.abort('internetdisconnected') : route.continue();
 async function reconnect(page: Page) {
-  await page.unroute('**/api/state', blockWrites);
+  await page.unroute(STATE_URL, blockWrites);
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
 }
 // Both devices edit the prompt of the same workflow, which is stored by workflow path.
@@ -42,7 +44,7 @@ test('two devices preserve conflicting settings and recover an archived device d
     const second = await b.newPage();
     const secondScene = await openWorkflow(second);
     await expect(secondScene).toHaveValue('공통 시작 설정');
-    await second.route('**/api/state', blockWrites);
+    await second.route(STATE_URL, blockWrites);
     await secondScene.fill('휴대폰 오프라인 초안');
     await expect(second.getByText(/서버 DB 연결을 확인해 주세요/)).toBeVisible();
     await firstScene.fill('PC에서 바꾼 설정');
@@ -80,7 +82,7 @@ test('two devices editing the same setting can keep this device draft', async ({
     const second = await b.newPage();
     const secondPrompt = await openWorkflow(second);
     await expect(secondPrompt).toHaveValue('같은 설정');
-    await second.route('**/api/state', blockWrites);
+    await second.route(STATE_URL, blockWrites);
     await secondPrompt.fill('휴대폰 버전');
     await expect(second.getByText(/서버 DB 연결을 확인해 주세요/)).toBeVisible();
     await firstPrompt.fill('PC 버전');

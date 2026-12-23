@@ -4,25 +4,14 @@ import { randomUUID } from 'node:crypto';
 import { STATE_KEY } from './state-db.mjs';
 import { referencesApi } from './references.mjs';
 import { googlePhotosApi } from './google-photos.mjs';
+import { sameOrigin } from './request-guard.mjs';
 
 // Routes the shared state server (STATE_URL) answers for every app server: saved state,
 // attachments, reference library, Google Photos OAuth/API, output history and thumbnails.
 export const SHARED_API_PATH =
   /^\/(?:api\/(?:state|attachments|gallery|outputs|references|google-photos)|comfy\/thumb|comfy-thumb)(?:[/?]|$)/;
 
-export function sameStateOrigin(req) {
-  if (!req.headers.origin) return true;
-  try {
-    const host = new URL(req.headers.origin).host;
-    const forwarded = req.headers['x-forwarded-host'];
-    return (
-      host === req.headers.host ||
-      (typeof forwarded === 'string' && host === forwarded.split(',')[0].trim())
-    );
-  } catch {
-    return false;
-  }
-}
+export { sameOrigin as sameStateOrigin };
 
 export function stateApiMiddleware(api) {
   const app = express();
@@ -41,7 +30,15 @@ export function stateApiMiddleware(api) {
  */
 export function stateApi(
   db,
-  { upstream, sameOrigin, testReset = false, googlePhotosFetch, referenceFetch, referenceLookup, env },
+  {
+    upstream,
+    sameOrigin,
+    testReset = false,
+    googlePhotosFetch,
+    referenceFetch,
+    referenceLookup,
+    env,
+  },
 ) {
   const router = express.Router();
   const references = referencesApi(db, {
@@ -52,15 +49,43 @@ export function stateApi(
   const googlePhotos = googlePhotosApi(db, { sameOrigin, fetchImpl: googlePhotosFetch, env });
   router.use(references);
   router.use(googlePhotos);
-  const clients = new Set();
-  const snapshot = () => ({ entries: db.entries(), full: true, ...db.syncMetadata() });
-  const send = (response, entries) =>
-    response.write(
-      `event: state\ndata: ${JSON.stringify({ entries: entries || db.entries(), full: !entries, ...db.syncMetadata() })}\n\n`,
+  /** @type {Map<import('express').Response, boolean>} Open event streams and whether each takes patches. */
+  const clients = new Map();
+  // `listPatches` tells the app that this server accepts record lists as changes only.
+  const snapshot = () => ({
+    entries: db.entries(),
+    full: true,
+    listPatches: true,
+    ...db.syncMetadata(),
+  });
+  // The changed records of a list stand in for the whole list, and the draft archive is
+  // left out while it is unchanged. Older app tabs still get every value in full.
+  const wire = ({ archiveChanged, patches, ...result }, asPatches) => {
+    if (!asPatches) return result;
+    const { syncArchive, ...rest } = result;
+    const entries = Object.fromEntries(
+      Object.entries(result.entries).map(([key, entry]) => {
+        if (!patches[key]) return [key, entry];
+        const { value: _full, ...stamp } = entry;
+        return [key, { ...stamp, patch: patches[key] }];
+      }),
     );
-  const broadcast = (entries) => {
-    for (const client of clients) send(client, entries);
+    return { ...rest, entries, ...(archiveChanged && { syncArchive }) };
   };
+  // The id lets a reconnecting browser say which version it already has.
+  const send = (response, body) =>
+    response.write(
+      `id: ${body.epoch}:${body.version}\nevent: state\ndata: ${JSON.stringify(body)}\n\n`,
+    );
+  function broadcast(result) {
+    if (!clients.size) return;
+    const bodies = new Map();
+    for (const [client, asPatches] of clients) {
+      const mode = Boolean(result) && asPatches;
+      if (!bodies.has(mode)) bodies.set(mode, result ? wire(result, mode) : snapshot());
+      send(client, bodies.get(mode));
+    }
+  }
   function browser(req, res) {
     const found = /(?:^|;\s*)cm-browser=([a-f0-9-]{36})(?:;|$)/.exec(req.headers.cookie || '');
     if (found) return found[1];
@@ -108,8 +133,14 @@ export function stateApi(
   router.get('/api/state', async (req, res) => {
     await importLegacy();
     const id = browser(req, res);
+    const needed = !db.meta('browser-import:' + id);
+    const { epoch, version } = db.syncMetadata();
+    const etag = `"${epoch}:${version}"`;
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ ...snapshot(), migration: { needed: !db.meta('browser-import:' + id) } });
+    res.setHeader('ETag', etag);
+    if (!needed && String(req.headers['if-none-match'] || '').replace(/^W\//, '') === etag)
+      return res.status(304).end();
+    res.json({ ...snapshot(), migration: { needed } });
   });
   router.get('/api/state/events', (req, res) => {
     res.setHeader('Content-Type', 'text/event-stream');
@@ -117,17 +148,32 @@ export function stateApi(
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
-    send(res);
-    clients.add(res);
+    const { epoch, version } = db.syncMetadata();
+    const known = req.headers['last-event-id'] || req.query.since;
+    if (known === `${epoch}:${version}`) res.write(': up to date\n\n');
+    else send(res, snapshot());
+    clients.set(res, req.query.patch === '1');
     const heartbeat = setInterval(() => res.write(': keepalive\n\n'), 15000);
     req.on('close', () => {
       clearInterval(heartbeat);
       clients.delete(res);
     });
   });
-  router.post('/api/state', express.json({ limit: '8mb' }), async (req, res) => {
-    const { values, revisions, bases, clientId, sequence, archivePrevious, conflictDrafts } =
-      req.body || {};
+  const readState = express.json({ limit: '32mb' });
+  async function writeState(req, res) {
+    // Only the patch route takes partial lists. An older server has no such route, so it can
+    // never store the changed records as if they were the whole list.
+    const asPatches = req.path === '/api/state/patch';
+    const {
+      values,
+      revisions,
+      bases,
+      partial,
+      clientId,
+      sequence,
+      archivePrevious,
+      conflictDrafts,
+    } = req.body || {};
     if (
       !values ||
       typeof values !== 'object' ||
@@ -143,15 +189,20 @@ export function stateApi(
       return res.status(428).json({ error: { message: '저장 전에 최신 설정을 확인해 주세요' } });
     const result = db.compareAndWrite(values, revisions, {
       bases: bases && typeof bases === 'object' ? bases : {},
+      partial: asPatches && Array.isArray(partial) ? partial : [],
       clientId: typeof clientId === 'string' && clientId.length <= 80 ? clientId : undefined,
       sequence: Number.isSafeInteger(sequence) && sequence > 0 ? sequence : undefined,
       archivePrevious: Array.isArray(archivePrevious) ? archivePrevious : [],
       conflictDrafts: Array.isArray(conflictDrafts) ? conflictDrafts : [],
     });
     await db.flush();
-    broadcast(result.entries);
-    res.status(Object.keys(result.conflicts).length ? 409 : 200).json(result);
-  });
+    broadcast(result);
+    res
+      .status(Object.keys(result.conflicts).length ? 409 : 200)
+      .json(wire(result, asPatches));
+  }
+  router.post('/api/state', readState, writeState);
+  router.post('/api/state/patch', readState, writeState);
   router.post('/api/state/resolve', express.json({ limit: '8kb' }), async (req, res) => {
     const { key, choice } = req.body || {};
     if (!STATE_KEY.test(key) || !['local', 'server'].includes(choice))
@@ -234,12 +285,15 @@ export function stateApi(
       broadcast();
       res.json({ ok: true });
     });
-  router.use((error, _req, res, _next) =>
-    res.status(error.status || 400).json({ error: { message: error.message } }),
-  );
+  router.use((error, _req, res, next) => {
+    if (res.headersSent) return next(error);
+    const message =
+      error.type === 'entity.too.large' ? '저장할 내용이 너무 커요' : error.message;
+    res.status(error.status || 400).json({ error: { message } });
+  });
   router.googlePhotos = googlePhotos.client;
   router.close = () => {
-    for (const client of clients) client.end();
+    for (const client of clients.keys()) client.end();
     clients.clear();
   };
   return router;
