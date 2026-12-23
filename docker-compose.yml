@@ -83,6 +83,10 @@ services:
       - GOOGLE_PHOTOS_CLIENT_ID=${GOOGLE_PHOTOS_CLIENT_ID:-}
       - GOOGLE_PHOTOS_CLIENT_SECRET=${GOOGLE_PHOTOS_CLIENT_SECRET:-}
       - GOOGLE_PHOTOS_REDIRECT_URI=${GOOGLE_PHOTOS_REDIRECT_URI:-}
+      # Plain HTTP domains that may open the app (IP, single-label and .ts.net names always can)
+      - ALLOWED_HOSTS=${ALLOWED_HOSTS:-}
+    security_opt:
+      - no-new-privileges:true
     volumes:
       # Thumbnail cache
       - comfymui-data:/data
@@ -94,7 +98,7 @@ services:
       comfymui-db:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://127.0.0.1:8189/api/state || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8189/api/health || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 6

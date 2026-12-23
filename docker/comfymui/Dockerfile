@@ -6,7 +6,7 @@ FROM node:24-slim AS builder
 
 WORKDIR /app
 
-COPY package.json package-lock.json tsconfig.json tsconfig.tsbuildinfo* vite.config.ts index.html object-info.mjs db-client.mjs state-db.mjs state-api.mjs state-merge.mjs image-url-import.mjs references.mjs google-photos.mjs ./
+COPY package.json package-lock.json tsconfig.json tsconfig.tsbuildinfo* vite.config.ts index.html object-info.mjs db-client.mjs state-db.mjs state-api.mjs state-merge.mjs image-url-import.mjs references.mjs google-photos.mjs request-guard.mjs thumbnails.mjs ./
 COPY public ./public
 COPY src ./src
 
@@ -33,7 +33,7 @@ RUN npm ci --omit=dev
 COPY --from=builder /app/dist ./dist
 
 # Copy backend server files
-COPY server.mjs db-client.mjs state-db.mjs state-api.mjs state-merge.mjs gallery.mjs object-info.mjs image-url-import.mjs references.mjs google-photos.mjs ./
+COPY server.mjs db-client.mjs state-db.mjs state-api.mjs state-merge.mjs gallery.mjs object-info.mjs image-url-import.mjs references.mjs google-photos.mjs request-guard.mjs thumbnails.mjs ./
 
 EXPOSE 8189
 

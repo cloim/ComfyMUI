@@ -32,6 +32,9 @@ npm start
 | `DATABASE_URL` | 없음 | 공용 PostgreSQL(`comfymui-db`)의 `comfymui` 계정 연결 주소. 없으면 `STATE_DB` 폴더의 내장 PostgreSQL(PGlite)을 씁니다 |
 | `STATE_DB` | `data/pglite` | `DATABASE_URL`이 없을 때 쓰는 내장 PostgreSQL 데이터 폴더 |
 | `STATE_URL` | 없음 | 상태를 소유한 앱 서버 주소. 지정하면 자체 DB를 열지 않고 상태, 첨부, 기록(출력 폴더)과 썸네일 요청을 이 서버로 보냅니다. `npm run dev`와 `npm start` 모두 적용됩니다 |
+| `ALLOWED_HOSTS` | 없음 | HTTP로 여는 것을 허용할 도메인 이름(쉼표로 구분). IP 주소, 한 단어 이름, `.local`·`.lan`·`.home`·`.internal`·`.ts.net` 이름과 HTTPS 주소는 설정 없이 열립니다. 그 밖의 HTTP 도메인에서 온 API 요청은 DNS 리바인딩을 막기 위해 거부합니다 |
+
+서버 상태는 `GET /api/health`로 확인합니다. DB에 연결되어 있으면 200, 아니면 503을 돌려주며 Docker 상태 검사도 이 주소를 씁니다.
 
 PowerShell 예: `$env:COMFY_URL='http://127.0.0.1:8188'; npm start`
 
