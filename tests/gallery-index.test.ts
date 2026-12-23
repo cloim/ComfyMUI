@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { removeLater } from './temp-dir';
 import { closeGalleryIndexes, invalidateGallery, listGallery } from '../gallery.mjs';
 import { mp4WithTags } from '../scripts/mp4-fixture.mjs';
 
@@ -21,9 +22,9 @@ function png(positive: string) {
   end.write('IEND', 4);
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk, end]);
 }
-afterEach(async () => {
+afterEach(() => {
   closeGalleryIndexes();
-  await Promise.all(folders.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+  folders.splice(0).forEach(removeLater);
 });
 
 describe('gallery index', () => {

@@ -15,6 +15,7 @@ export default defineConfig({
     command: 'node scripts/e2e-server.mjs',
     url: 'http://127.0.0.1:4174',
     reuseExistingServer: false,
-    timeout: 15000,
+    // Creating the embedded test database takes over 20 seconds on a slow disk.
+    timeout: 90000,
   },
 });

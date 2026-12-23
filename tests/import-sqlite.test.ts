@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { removeLater } from './temp-dir';
 import { importSqlite } from '../scripts/import-sqlite.mjs';
 import { openStateDb } from '../state-db.mjs';
 
@@ -27,13 +28,13 @@ function legacyDb(file: string) {
 }
 
 describe('SQLite import', () => {
-  it('moves every row and byte into PostgreSQL and keeps the sync epoch', { timeout: 60_000 }, async () => {
+  it('moves every row and byte into PostgreSQL and keeps the sync epoch', { timeout: 120_000 }, async () => {
     const dir = mkdtempSync(join(tmpdir(), 'comfymui-import-'));
     try {
       const file = join(dir, 'comfymui.db');
       legacyDb(file);
       const target = join(dir, 'pglite');
-      const report = await importSqlite(file, target);
+      const report = (await importSqlite(file, target)) as Record<string, unknown>;
       expect(report.state).toMatchObject({ source: 1, stored: 1 });
       expect(report.reference_images).toMatchObject({ source: 1, stored: 1, bytes: 10, storedBytes: 10 });
       await expect(importSqlite(file, target)).rejects.toThrow('이미 데이터가 있어');
@@ -49,7 +50,7 @@ describe('SQLite import', () => {
         await db.close();
       }
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      removeLater(dir);
     }
   });
 });

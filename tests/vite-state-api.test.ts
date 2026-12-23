@@ -1,7 +1,8 @@
 import { fileURLToPath } from 'node:url';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { removeLater } from './temp-dir';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createServer } from 'vite';
 import sharp from 'sharp';
@@ -15,7 +16,7 @@ it('serves state and attachments in Vite', { timeout: 60_000 }, async ({ onTestF
   vi.stubEnv('STATE_TEST_SOURCE', undefined);
   vi.stubEnv('COMFY_URL', 'http://127.0.0.1:0');
   const cacheDir = await mkdtemp(join(tmpdir(), 'comfymui-vite-test-'));
-  onTestFinished(() => rm(cacheDir, { recursive: true, force: true }));
+  onTestFinished(() => removeLater(cacheDir));
   const server = await createServer({
     cacheDir,
     configFile: fileURLToPath(new URL('../vite.config.ts', import.meta.url)),
@@ -100,7 +101,7 @@ it(
     vi.stubEnv('STATE_URL', `http://127.0.0.1:${stateAddress.port}/`);
     vi.stubEnv('COMFY_URL', 'http://127.0.0.1:0');
     const cacheDir = await mkdtemp(join(tmpdir(), 'comfymui-vite-test-'));
-    onTestFinished(() => rm(cacheDir, { recursive: true, force: true }));
+    onTestFinished(() => removeLater(cacheDir));
     const server = await createServer({
       cacheDir,
       configFile: fileURLToPath(new URL('../vite.config.ts', import.meta.url)),

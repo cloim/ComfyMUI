@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { openStateDb, STATE_KEY } from '../state-db.mjs';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { removeLater } from './temp-dir';
 
 describe('state database', () => {
   it('rejects stale versions while accepting unrelated keys', async () => {
@@ -110,7 +111,7 @@ describe('state database', () => {
       expect(db.meta('browser-import:browser-a')).toBeTruthy();
     } finally {
       await db.close();
-      rmSync(dir, { recursive: true, force: true });
+      removeLater(dir);
     }
   });
 
@@ -124,7 +125,7 @@ describe('state database', () => {
       expect(JSON.stringify(db.entries()['cm-settings'].value)).toBe('{"zeta":1,"alpha":2}');
     } finally {
       await db.close();
-      rmSync(dir, { recursive: true, force: true });
+      removeLater(dir);
     }
   });
 

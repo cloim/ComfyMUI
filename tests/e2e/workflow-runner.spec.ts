@@ -24,6 +24,8 @@ test('저장된 워크플로의 입력을 채워 실행하고 다시 열어도 �
   await page.getByRole('button', { name: '프롬프트 직접 쓰기' }).click();
   const prompt = page.getByRole('textbox', { name: 'Scene', exact: true });
   await expect(prompt).toHaveValue('a lighthouse');
+  // The negative prompt is folded under the prompt until it is opened.
+  await page.locator('summary', { hasText: '네거티브 프롬프트' }).click();
   await expect(page.getByRole('textbox', { name: '네거티브 프롬프트' })).toHaveValue('blurry');
   // The size is set by ratio and megapixels; 512 × 768 reads as 2:3 at 0.38 MP.
   await expect(page.getByRole('spinbutton', { name: '너비' })).toHaveCount(0);
@@ -259,7 +261,8 @@ test('입력 항목을 골라 저장하고 추천 항목으로 되돌린다', as
   await order.getByRole('button', { name: '크기 아래로' }).click();
   await expect(order.getByRole('listitem')).toHaveText([/스텝 수/, /Scene/, /Seed/, /크기/]);
   await editor.getByRole('button', { name: '완료' }).click();
-  await expect(page.getByRole('textbox', { name: '네거티브 프롬프트' })).toHaveCount(0);
+  const negative = page.locator('summary', { hasText: '네거티브 프롬프트' });
+  await expect(negative).toHaveCount(0);
   const top = async (control: ReturnType<Page['getByRole']>) => (await control.boundingBox())!.y;
   const shown = [
     page.getByRole('spinbutton', { name: '스텝 수' }),
@@ -297,7 +300,7 @@ test('입력 항목을 골라 저장하고 추천 항목으로 되돌린다', as
   await editor.getByRole('button', { name: '추천 항목으로 되돌리기' }).click();
   await editor.getByRole('button', { name: '완료' }).click();
   await expect(page.getByRole('spinbutton', { name: '스텝 수' })).toHaveCount(0);
-  await expect(page.getByRole('textbox', { name: '네거티브 프롬프트' })).toBeVisible();
+  await expect(negative).toBeVisible();
 });
 
 test('스위치로 켜는 LoRA 뒤에 LoRA를 더 붙이고 스위치에 딸린 입력을 묶어 보여 준다', async ({
@@ -331,10 +334,10 @@ test('스위치로 켜는 LoRA 뒤에 LoRA를 더 붙이고 스위치에 딸린 
   );
   await group
     .getByRole('combobox', { name: '추가 LoRA 2' })
-    .selectOption('Krea2/style.safetensors');
+    .selectOption('Flux1.D/style.safetensors');
   await group.getByRole('button', { name: '추가 LoRA 1 제거' }).click();
   await expect(group.getByRole('combobox', { name: '추가 LoRA 1' })).toHaveValue(
-    'Krea2/style.safetensors',
+    'Flux1.D/style.safetensors',
   );
   const { auditDom } = await loadUiAudit();
   for (const width of [325, 1440]) {
@@ -350,7 +353,7 @@ test('스위치로 켜는 LoRA 뒤에 LoRA를 더 붙이고 스위치에 딸린 
   expect(prompt['8'].inputs.model).toEqual(['1', 0]);
   expect(prompt['cm-lora-1'].inputs).toEqual({
     model: ['8', 0],
-    lora_name: 'Krea2/style.safetensors',
+    lora_name: 'Flux1.D/style.safetensors',
     strength_model: 1,
   });
   expect(prompt['5'].inputs.model).toEqual(['cm-lora-1', 0]);
@@ -365,7 +368,7 @@ test('스위치로 켜는 LoRA 뒤에 LoRA를 더 붙이고 스위치에 딸린 
   expect(off['5'].inputs.model).toEqual(['1', 0]);
   await enable.check();
   await expect(group.getByRole('combobox', { name: '추가 LoRA 1' })).toHaveValue(
-    'Krea2/style.safetensors',
+    'Flux1.D/style.safetensors',
   );
 });
 
@@ -421,7 +424,7 @@ test('첨부된 입력 이미지를 눌러 모달로 크게 보고 썸네일 우
   await remove.click();
   await expect(remove).toHaveCount(0);
   await expect(zoom).toHaveCount(0);
-  await expect(page.getByText('선택한 사진이 없어요')).toBeVisible();
+  await expect(page.getByText('사진 선택·드래그·붙여넣기(Ctrl+V)')).toBeVisible();
   await run(page).click();
   await expect(page.getByText('입력 이미지를 선택해 주세요')).toBeVisible();
 });
