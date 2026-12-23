@@ -61,12 +61,14 @@ export default defineConfig({
             .filter((p) => p.startsWith('assets/'))
             .map((p) => '/' + p),
         ];
+        const isFont = (path: string) => /\.woff2?$/.test(path);
         const hash = createHash('sha256').update(readFileSync('public/sw.js'));
         for (const path of files) hash.update(path).update(readFileSync('dist' + path));
         const version = hash.digest('hex').slice(0, 12);
         const sw = readFileSync('public/sw.js', 'utf8')
           .replace('__CACHE_VERSION__', `comfymui-${version}`)
-          .replace('__PRECACHE__', JSON.stringify(files));
+          .replace('__PRECACHE__', JSON.stringify(files.filter((path) => !isFont(path))))
+          .replace('__ON_DEMAND__', JSON.stringify(files.filter(isFont)));
         writeFileSync('dist/sw.js', sw);
       },
     },

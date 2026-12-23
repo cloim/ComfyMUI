@@ -1,5 +1,8 @@
 const CACHE = '__CACHE_VERSION__';
 const SHELL = __PRECACHE__;
+// The Korean font is split into over a hundred files and a page uses a few of them, so each
+// is kept the first time it is needed instead of downloading all of them on install.
+const ON_DEMAND = __ON_DEMAND__;
 const THUMB_CACHE = 'comfymui-thumbs-v2';
 const MAX_THUMBS = 150;
 
@@ -41,6 +44,8 @@ async function handleShareTarget(request) {
     const sharedText = String(formData.get('text') || '').trim();
     let saved = 0;
     let skipped = 0;
+    let failed = 0;
+    let reason = '';
 
     if (files.length > 0) {
       for (const file of files) {
@@ -56,10 +61,18 @@ async function handleShareTarget(request) {
           const body = await res.json().catch(() => ({}));
           if (body.deduplicated) skipped += 1;
           else saved += 1;
+        } else {
+          failed += 1;
+          const err = await res.json().catch(() => ({}));
+          reason = err?.error?.message || reason;
         }
       }
+      if (!saved && !skipped) {
+        const msg = encodeURIComponent(reason || '공유된 이미지를 보관함에 저장하지 못했어요');
+        return Response.redirect(`/create?shared=error&message=${msg}`, 303);
+      }
       return Response.redirect(
-        `/create?shared=ok&saved=${saved}&skipped=${skipped}`,
+        `/create?shared=ok&saved=${saved}&skipped=${skipped}&failed=${failed}`,
         303,
       );
     }
@@ -137,5 +150,15 @@ self.addEventListener('fetch', event => {
     event.respondWith(fetch(event.request).catch(() => caches.match('/index.html')));
   } else if (SHELL.includes(url.pathname)) {
     event.respondWith(caches.match(event.request).then(hit => hit || fetch(event.request)));
+  } else if (ON_DEMAND.includes(url.pathname)) {
+    event.respondWith(
+      caches.open(CACHE).then(async (cache) => {
+        const hit = await cache.match(event.request);
+        if (hit) return hit;
+        const res = await fetch(event.request);
+        if (res.ok) event.waitUntil(cache.put(event.request, res.clone()).catch(() => {}));
+        return res;
+      })
+    );
   }
 });

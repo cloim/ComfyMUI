@@ -1,62 +1,78 @@
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
+
 interface InstallPrompt extends Event {
   prompt(): Promise<void>;
   userChoice: Promise<{ outcome: string }>;
 }
-export function usePwa() {
-  const [installEvent, setInstallEvent] = useState<InstallPrompt | null>(null);
-  const [waiting, setWaiting] = useState<ServiceWorker | null>(null);
-  const [installed, setInstalled] = useState(
-    window.matchMedia('(display-mode: standalone)').matches,
-  );
-  useEffect(() => {
-    const capture = (e: Event) => {
-      e.preventDefault();
-      setInstallEvent(e as InstallPrompt);
-    };
-    const done = () => {
-      setInstalled(true);
-      setInstallEvent(null);
-    };
-    window.addEventListener('beforeinstallprompt', capture);
-    window.addEventListener('appinstalled', done);
-    if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-      navigator.serviceWorker
-        .register('/sw.js')
-        .then((r) => {
-          if (r.waiting) {
-            r.waiting.postMessage({ type: 'SKIP_WAITING' });
-          }
-          r.addEventListener('updatefound', () => {
-            const worker = r.installing;
-            worker?.addEventListener('statechange', () => {
-              if (worker.state === 'installed' && navigator.serviceWorker.controller) {
-                worker.postMessage({ type: 'SKIP_WAITING' });
-              }
-            });
-          });
-        })
-        .catch(() => {
-          /* App remains usable when browser policy disallows installation. */
-        });
-    }
-    return () => {
-      window.removeEventListener('beforeinstallprompt', capture);
-      window.removeEventListener('appinstalled', done);
-    };
-  }, []);
-  async function install() {
-    if (!installEvent) return false;
-    await installEvent.prompt();
-    await installEvent.userChoice;
-    setInstallEvent(null);
-    return true;
-  }
-  function update() {
-    navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), {
-      once: true,
+
+// The browser offers installation once, soon after the page loads. The state is kept here
+// rather than in a component, so the settings screen can still use an offer made earlier.
+let installEvent: InstallPrompt | null = null;
+let state = {
+  canInstall: false,
+  installed: window.matchMedia('(display-mode: standalone)').matches,
+  // A newer app version took over the page's files; a reload shows it.
+  waiting: false,
+};
+const listeners = new Set<() => void>();
+function set(patch: Partial<typeof state>) {
+  state = { ...state, ...patch };
+  listeners.forEach((listener) => listener());
+}
+
+window.addEventListener('beforeinstallprompt', (event) => {
+  event.preventDefault();
+  installEvent = event as InstallPrompt;
+  set({ canInstall: true });
+});
+window.addEventListener('appinstalled', () => {
+  installEvent = null;
+  set({ canInstall: false, installed: true });
+});
+
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  // The first worker of a new visitor is not an update.
+  let controlled = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (controlled) set({ waiting: true });
+    controlled = true;
+  });
+  navigator.serviceWorker
+    .register('/sw.js')
+    .then((registration) => {
+      // An installed app can stay open for days without a navigation that checks for updates.
+      let checkedAt = Date.now();
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState !== 'visible' || Date.now() - checkedAt < 3600_000) return;
+        checkedAt = Date.now();
+        void registration.update().catch(() => {});
+      });
+    })
+    .catch(() => {
+      /* App remains usable when browser policy disallows installation. */
     });
-    waiting?.postMessage({ type: 'SKIP_WAITING' });
-  }
-  return { install, canInstall: Boolean(installEvent), installed, waiting, update };
+}
+
+async function install() {
+  if (!installEvent) return false;
+  const event = installEvent;
+  await event.prompt();
+  await event.userChoice;
+  installEvent = null;
+  set({ canInstall: false });
+  return true;
+}
+const update = () => location.reload();
+
+export function usePwa() {
+  const current = useSyncExternalStore(
+    (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    () => state,
+  );
+  return { ...current, install, update };
 }

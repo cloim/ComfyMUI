@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation, Link } from 'react-router-dom';
 import { Sparkles, Images, Settings2, WifiOff, Check, Box } from 'lucide-react';
 import { StudioProvider, useStudio } from './studio';
-import { IconButton } from './components/ui';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { HeaderSlotProvider } from './components/HeaderActions';
 import Create, { QueueControls } from './screens/Create';
 import Gallery from './screens/Gallery';
@@ -81,14 +81,19 @@ function Shell() {
     if (shared === 'ok') {
       const saved = Number(params.get('saved') || 0);
       const skipped = Number(params.get('skipped') || 0);
+      const failed = Number(params.get('failed') || 0);
       if (saved > 0) {
         notify(
-          skipped > 0
+          (skipped > 0
             ? `레퍼런스 보관함에 ${saved}장 저장했어요 (중복 ${skipped}장 건너뜀)`
-            : `레퍼런스 보관함에 ${saved}장 저장했어요`,
+            : `레퍼런스 보관함에 ${saved}장 저장했어요`) +
+            (failed > 0 ? `\n${failed}장은 저장하지 못했어요` : ''),
         );
       } else if (skipped > 0) {
-        notify('이미 레퍼런스 보관함에 저장된 이미지예요');
+        notify(
+          '이미 레퍼런스 보관함에 저장된 이미지예요' +
+            (failed > 0 ? `\n${failed}장은 저장하지 못했어요` : ''),
+        );
       }
     } else if (shared === 'error') {
       notify(params.get('message') || '공유된 이미지를 보관함에 저장하지 못했어요');
@@ -96,6 +101,7 @@ function Shell() {
     params.delete('shared');
     params.delete('saved');
     params.delete('skipped');
+    params.delete('failed');
     params.delete('message');
     const nextSearch = params.toString();
     window.history.replaceState(
@@ -238,6 +244,21 @@ function Shell() {
             )}
           </div>
         )}
+        {pwa.waiting && (
+          <div
+            role="status"
+            className="flex shrink-0 flex-wrap items-center justify-center gap-2 border-b border-line bg-lime/30 px-4 py-1.5 text-xs text-olive"
+          >
+            새 버전이 준비됐어요
+            <button
+              type="button"
+              className="rounded-md border border-olive/40 px-2 py-0.5 font-semibold"
+              onClick={pwa.update}
+            >
+              새로고침
+            </button>
+          </div>
+        )}
         <main
           id="main"
           tabIndex={-1}
@@ -247,16 +268,18 @@ function Shell() {
           }
         >
           <HeaderSlotProvider value={headerSlot}>
-            <Routes>
-              <Route path="/create" element={<Create />} />
-              <Route path="/video" element={<Navigate to="/create" replace />} />
-              <Route path="/models" element={<ModelLibrary />} />
-              <Route path="/loras" element={<Navigate to="/models?tab=lora" replace />} />
-              <Route path="/gallery" element={<Gallery />} />
-              <Route path="/presets" element={<Navigate to="/create" replace />} />
-              <Route path="/settings" element={<Settings />} />
-              <Route path="*" element={<Navigate to="/create" replace />} />
-            </Routes>
+            <ErrorBoundary resetKey={location.pathname}>
+              <Routes>
+                <Route path="/create" element={<Create />} />
+                <Route path="/video" element={<Navigate to="/create" replace />} />
+                <Route path="/models" element={<ModelLibrary />} />
+                <Route path="/loras" element={<Navigate to="/models?tab=lora" replace />} />
+                <Route path="/gallery" element={<Gallery />} />
+                <Route path="/presets" element={<Navigate to="/create" replace />} />
+                <Route path="/settings" element={<Settings />} />
+                <Route path="*" element={<Navigate to="/create" replace />} />
+              </Routes>
+            </ErrorBoundary>
           </HeaderSlotProvider>
         </main>
         <nav
