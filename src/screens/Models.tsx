@@ -105,14 +105,7 @@ export default function Models({ tabs }: { tabs?: ReactNode } = {}) {
   const [roots, setRoots] = useState<string[]>([]);
   // Identifier folders that actually hold files, for the folder filter.
   const [filterFolders, setFilterFolders] = useState<string[]>([]);
-  const [topTags, setTopTags] = useState<{ tag: string; count: number }[]>([
-    { tag: 'flux', count: 10 },
-    { tag: 'photorealistic', count: 8 },
-    { tag: 'portrait', count: 6 },
-    { tag: 'krea2', count: 4 },
-    { tag: 'qwen', count: 4 },
-    { tag: 'editorial', count: 3 },
-  ]);
+  const [topTags, setTopTags] = useState<{ tag: string; count: number }[]>([]);
 
   // Detail modal state
   const [activeModel, setActiveModel] = useState<ModelManagerItem | null>(null);
@@ -389,7 +382,10 @@ export default function Models({ tabs }: { tabs?: ReactNode } = {}) {
       const merged = res.tags || [...new Set([...(activeModel.tags || []), ...newTags])];
       setActiveModel({ ...activeModel, tags: merged });
       setEditTagInput('');
-      await loadModels(page, false);
+      // Reloading one page would drop the others already on screen.
+      setItems((prev) =>
+        prev.map((x) => (x.file_path === activeModel.file_path ? { ...x, tags: merged } : x)),
+      );
       void loadFacets();
       notify('태그를 추가했어요');
     } catch (e) {

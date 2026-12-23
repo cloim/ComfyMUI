@@ -18,6 +18,7 @@ import {
 } from '../google-photos';
 import { useStudioSelector } from '../studio';
 import { FieldError, GoogleLogoIcon, Section, Spinner, Status } from './ui';
+import { copyText } from '../clipboard';
 
 export function GooglePhotosSettingsSection() {
   const notify = useStudioSelector((s) => s.notify);
@@ -133,7 +134,7 @@ export function GooglePhotosSettingsSection() {
 
   async function copyRedirectUri() {
     try {
-      await navigator.clipboard.writeText(effectiveRedirectUri);
+      await copyText(effectiveRedirectUri);
       setCopied(true);
       notify('Redirect URI를 복사했어요');
       setTimeout(() => setCopied(false), 1800);

@@ -22,6 +22,7 @@ import {
 import { canBecomeDefault, useExampleImages } from '../example-images';
 import { isTopModal, popModal, pushModal } from './Modal/modalStack.js';
 import { IconButton } from './ui';
+import { copyText } from '../clipboard';
 
 // Same threshold as the model cards: R and above stays blurred until revealed.
 const SENSITIVE_LEVEL = 4;
@@ -494,8 +495,7 @@ function PromptBlock({ title, value }: { title: string; value: string }) {
           icon={Copy}
           label={`${title} 복사`}
           onClick={() => {
-            navigator.clipboard
-              ?.writeText(value)
+            copyText(value)
               .then(() => notify(`${title}를 복사했어요`))
               .catch(() => notify('클립보드 권한을 확인해 주세요'));
           }}

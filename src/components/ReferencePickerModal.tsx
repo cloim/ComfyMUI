@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Bookmark,
@@ -65,8 +65,11 @@ export function ReferencePickerModal({
   const [addedIds, setAddedIds] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState('');
 
+  // Answers of an earlier search or collection that arrive late are ignored.
+  const listRequest = useRef(0);
   const load = useCallback(
     async (opts: { collection: string; query: string; offset?: number; append?: boolean }) => {
+      const requestId = ++listRequest.current;
       if (opts.append) setLoadingMore(true);
       else setLoading(true);
       setError('');
@@ -77,14 +80,18 @@ export function ReferencePickerModal({
           limit: 48,
           offset: opts.offset || 0,
         });
+        if (requestId !== listRequest.current) return;
         setItems((prev) => (opts.append ? [...prev, ...res.items] : res.items));
         setTotal(res.total);
         setCollections(res.collections);
       } catch (err) {
-        setError((err as Error).message || '레퍼런스 보관함을 불러오지 못했어요');
+        if (requestId === listRequest.current)
+          setError((err as Error).message || '레퍼런스 보관함을 불러오지 못했어요');
       } finally {
-        setLoading(false);
-        setLoadingMore(false);
+        if (requestId === listRequest.current) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
       }
     },
     [],
@@ -92,6 +99,9 @@ export function ReferencePickerModal({
 
   useEffect(() => {
     if (!open) {
+      listRequest.current++;
+      setLoading(false);
+      setLoadingMore(false);
       setSelectingId('');
       setDeleting(false);
       setDeletingIds(new Set());
@@ -122,19 +132,25 @@ export function ReferencePickerModal({
     if (!files.length) return;
     setUploading(true);
     setError('');
-    try {
-      for (const file of files) {
-        await saveReferenceFile(file, {
-          collection: selectedCollection || '기본',
-        });
+    let saved = 0;
+    let reason = '';
+    // One bad file must not stop the ones after it.
+    for (const file of files) {
+      try {
+        await saveReferenceFile(file, { collection: selectedCollection || '기본' });
+        saved++;
+      } catch (err) {
+        reason = (err as Error).message || '보관함에 이미지를 저장하지 못했어요';
       }
+    }
+    if (saved) {
       await load({ collection: selectedCollection, query: activeQuery });
       onChanged?.();
-    } catch (err) {
-      setError((err as Error).message || '보관함에 이미지를 저장하지 못했어요');
-    } finally {
-      setUploading(false);
     }
+    const failed = files.length - saved;
+    if (failed)
+      setError(files.length > 1 ? `${failed}장은 저장하지 못했어요. ${reason}` : reason);
+    setUploading(false);
   }
 
   async function handleSaveLink(e: React.FormEvent) {

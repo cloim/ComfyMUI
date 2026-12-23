@@ -43,7 +43,8 @@ export const GALLERY_BASE = '/comfy';
 export async function fetchGallery(force = false): Promise<GalleryIndex | null> {
   try {
     const response = await fetch('/api/gallery', {
-      cache: 'no-store',
+      // The browser asks whether its copy is still current; an unchanged list is not sent.
+      cache: 'no-cache',
       headers: force ? { 'X-Gallery-Refresh': '1' } : undefined,
       signal: AbortSignal.timeout(20000),
     });

@@ -6,8 +6,30 @@ export function outputKey(image: ImageRef) {
   return image.subfolder ? `${image.subfolder}/${image.filename}` : image.filename;
 }
 
+// The app server deletes up to 1000 files in one request.
+const DELETE_BATCH = 500;
+
 // Deletes image files in the ComfyUI output folder through the app server (server.mjs).
 export async function deleteOutputFiles(images: ImageRef[]): Promise<OutputDeleteResult> {
+  const total: OutputDeleteResult = { deleted: [], missing: [], failed: [] };
+  for (let i = 0; i < images.length; i += DELETE_BATCH) {
+    const batch = images.slice(i, i + DELETE_BATCH);
+    try {
+      const result = await deleteBatch(batch);
+      total.deleted.push(...result.deleted);
+      total.missing.push(...result.missing);
+      total.failed.push(...result.failed);
+    } catch (error) {
+      // Files of the earlier requests are gone, so report the rest as not deleted.
+      if (i === 0) throw error;
+      total.failed.push(...images.slice(i).map(outputKey));
+      break;
+    }
+  }
+  return total;
+}
+
+async function deleteBatch(images: ImageRef[]): Promise<OutputDeleteResult> {
   let response: Response;
   try {
     response = await fetch('/api/outputs/delete', {

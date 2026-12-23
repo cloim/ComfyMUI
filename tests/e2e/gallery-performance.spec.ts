@@ -153,3 +153,19 @@ test('search and scroll filters survive returning from another screen', async ({
   await page.setViewportSize({ width: 325, height: 667 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
+
+test('a long press selects a card and the click that follows does not undo it', async ({ page }) => {
+  await page.goto('/gallery');
+  const card = page.locator('[data-ui-audit-card-type="gallery-item"]').first();
+  const open = card.getByRole('button', { name: '완료 이미지 상세 보기' });
+  await expect(open).toBeVisible();
+  await open.dispatchEvent('touchstart');
+  await expect(page.getByText('1개 선택', { exact: true })).toBeVisible();
+  await open.dispatchEvent('touchend');
+  await open.click();
+  await expect(page.getByText('1개 선택', { exact: true })).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  // The next tap is an ordinary one.
+  await open.click();
+  await expect(page.getByText('1개 선택', { exact: true })).toHaveCount(0);
+});

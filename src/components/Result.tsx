@@ -22,6 +22,7 @@ import { calculateRemainingEstimate, jobsAhead } from '../estimate';
 import { IconButton, Spinner, Modal } from './ui';
 import { ImageViewer } from './ImageViewer';
 import { SetPreviewModal } from './SetPreviewModal';
+import { copyText } from '../clipboard';
 // `fallback` is the latest completed job, shown while `job` has no image yet (running, failed or cancelled).
 // `video` sets the empty state copy before the first job.
 export function Result({
@@ -109,7 +110,7 @@ export function Result({
   const canExpand = !active && !imageFailed && generatedImage;
   async function copyText(text: string) {
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       setCopied(true);
       notify('프롬프트를 복사했어요');
       setTimeout(() => setCopied(false), 1800);

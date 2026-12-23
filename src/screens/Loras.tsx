@@ -58,6 +58,7 @@ import { DownloadLocation, orderDownloadRoots } from '../components/DownloadLoca
 import { DownloadTray } from '../components/DownloadTray';
 import { BaseModelPrompt, OrganizeDialog } from '../components/BaseModelFolders';
 import { baseModelFolder, identifierFolders, versionFileName } from '../base-model-folders';
+import { copyText } from '../clipboard';
 
 // `tabs` is placed at the start of the filter toolbar (the 모델 menu's library tabs).
 export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
@@ -111,14 +112,7 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
   const [roots, setRoots] = useState<string[]>([]);
   // Identifier folders that actually hold files, for the folder filter.
   const [filterFolders, setFilterFolders] = useState<string[]>([]);
-  const [topTags, setTopTags] = useState<{ tag: string; count: number }[]>([
-    { tag: 'concept', count: 25 },
-    { tag: 'portrait', count: 15 },
-    { tag: 'style', count: 12 },
-    { tag: 'detail', count: 10 },
-    { tag: 'editorial', count: 6 },
-    { tag: 'photorealistic', count: 7 },
-  ]);
+  const [topTags, setTopTags] = useState<{ tag: string; count: number }[]>([]);
 
   // Detail modal state
   const [activeLora, setActiveLora] = useState<LoraItem | null>(null);
@@ -164,6 +158,8 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
   } | null>(null);
   const [organizeOpen, setOrganizeOpen] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  // Answers of an earlier filter that arrive late are ignored.
+  const listRequest = useRef(0);
 
   const comfyLoraNames = useMemo(() => {
     const names = options(info, 'LoraLoaderModelOnly', 'lora_name').concat(
@@ -201,6 +197,7 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
   }
 
   async function loadLoras(targetPage = 1, append = false) {
+    const requestId = ++listRequest.current;
     if (append) {
       setLoadingMore(true);
     } else {
@@ -219,6 +216,7 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
         favoritesOnly,
         updatesOnly,
       });
+      if (requestId !== listRequest.current) return;
 
       if (append) {
         setItems((prev) => [...prev, ...(res.items || [])]);
@@ -229,16 +227,21 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
       setTotal(res.total || 0);
       setPage(targetPage);
     } catch (e) {
-      setApiError((e as Error).message);
+      if (requestId === listRequest.current) setApiError((e as Error).message);
     } finally {
-      setLoading(false);
-      setLoadingMore(false);
+      if (requestId === listRequest.current) {
+        setLoading(false);
+        setLoadingMore(false);
+      }
     }
   }
 
   // Reload from page 1 when any filter changes
   useEffect(() => {
     void loadLoras(1, false);
+    return () => {
+      listRequest.current++;
+    };
   }, [
     connection.base,
     debouncedSearch,
@@ -306,7 +309,7 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
 
   async function handleCopyText(text: string, label: string) {
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       notify(`${label} 내용을 복사했어요`);
     } catch {
       notify('클립보드 복사를 지원하지 않는 환경입니다');
@@ -422,7 +425,10 @@ export default function Loras({ tabs }: { tabs?: ReactNode } = {}) {
       const merged = res.tags || [...new Set([...(activeLora.tags || []), ...newTags])];
       setActiveLora({ ...activeLora, tags: merged });
       setEditTagInput('');
-      await loadLoras(page, false);
+      // Reloading one page would drop the others already on screen.
+      setItems((prev) =>
+        prev.map((x) => (x.file_path === activeLora.file_path ? { ...x, tags: merged } : x)),
+      );
       void loadFacets();
       notify('태그를 추가했어요');
     } catch (e) {

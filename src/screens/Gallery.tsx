@@ -24,6 +24,7 @@ import { HeaderActions, HeaderActionButton } from '../components/HeaderActions';
 import { SetPreviewModal } from '../components/SetPreviewModal';
 import { GALLERY_BASE, galleryKey, isGalleryJob, splitBatches } from '../gallery';
 import { outputKey } from '../outputs';
+import { families } from '../model-families';
 import { getJobDurationMs } from '../estimate';
 import {
   galleryWindow,
@@ -37,6 +38,8 @@ const modelName = (path: string) =>
     .split(/[\\/]/)
     .pop()
     ?.replace(/\.(safetensors|gguf|ckpt|pt|pth|bin)$/i, '') || '';
+
+const isActive = (job: Job) => ['submitting', 'queued', 'running'].includes(job.status);
 
 export default function Gallery() {
   const {
@@ -92,9 +95,7 @@ export default function Gallery() {
     const written = (j: Job) =>
       (writtenTimes.get(JSON.stringify([j.settings.seed, j.settings.positive])) || 0) >=
       j.createdAt - 60_000;
-    const active = localJobs.filter(
-      (j) => ['submitting', 'queued', 'running'].includes(j.status) && !written(j),
-    );
+    const active = localJobs.filter((j) => isActive(j) && !written(j));
     // Text-only workflows (such as 이미지 묘사) have no file in output/, so keep their
     // completed local records alongside indexed output files.
     const textJobs = localJobs.filter(
@@ -124,13 +125,17 @@ export default function Gallery() {
   const lastScrollTopRef = useRef(savedView.scrollTop);
   const remoteScrollRef = useRef<number | null>(null);
   const viewRef = useRef(savedView);
+  const scrollSave = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   viewRef.current = {
     search,
     family: familyFilter,
     lora: loraFilter,
-    scrollTop: savedView.scrollTop,
+    // A position still waiting to be saved is newer than the saved one.
+    scrollTop: scrollSave.current === undefined ? savedView.scrollTop : viewRef.current.scrollTop,
   };
   const persistView = () => {
+    clearTimeout(scrollSave.current);
+    scrollSave.current = undefined;
     queueServerWrite(GALLERY_VIEW_KEY, viewRef.current, savedView);
   };
   const resetScroll = () => {
@@ -191,6 +196,7 @@ export default function Gallery() {
   const [selected, setSelected] = useState<string | null>(() => params.get('job'));
   const [remove, setRemove] = useState<Job | null>(null);
 
+  const longPressed = useRef(false);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -201,24 +207,26 @@ export default function Gallery() {
     void refreshGallery();
   }, []);
 
-  const shown = useMemo(
-    () =>
-      jobs.filter((j) => {
-        const matchSearch = `${j.settings.positive} ${j.settings.model} ${j.text || ''}`
+  const shown = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return jobs.filter((j) => {
+      if (
+        query &&
+        !`${j.settings.positive} ${j.settings.originalIntent || ''} ${j.settings.model} ${j.settings.workflowName || ''} ${j.text || ''}`
           .toLowerCase()
-          .includes(search.toLowerCase());
-        if (!matchSearch) return false;
+          .includes(query)
+      )
+        return false;
 
-        if (familyFilter !== 'all' && j.settings.architecture !== familyFilter) return false;
-        if (loraFilter === 'with_lora' && (!j.settings.loras || j.settings.loras.length === 0))
-          return false;
-        if (loraFilter === 'without_lora' && j.settings.loras && j.settings.loras.length > 0)
-          return false;
+      if (familyFilter !== 'all' && j.settings.architecture !== familyFilter) return false;
+      if (loraFilter === 'with_lora' && (!j.settings.loras || j.settings.loras.length === 0))
+        return false;
+      if (loraFilter === 'without_lora' && j.settings.loras && j.settings.loras.length > 0)
+        return false;
 
-        return true;
-      }),
-    [jobs, search, familyFilter, loraFilter],
-  );
+      return true;
+    });
+  }, [jobs, search, familyFilter, loraFilter]);
   const rowHeight = galleryRowHeight(viewport.width, viewport.columns);
   const windowed = galleryWindow(
     shown.length,
@@ -305,18 +313,23 @@ export default function Gallery() {
     });
   };
 
-  const handleSelectAll = () => {
-    if (selectedIds.size === shown.length) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(shown.map((j) => j.id)));
-    }
-  };
+  // Work in progress has no file yet, and deleting its record would lose the result.
+  const selectable = shown.filter((j) => !isActive(j));
+  const handleSelectAll = () => setSelectedIds(new Set(selectable.map((j) => j.id)));
 
-  const handleTouchStart = (jobId: string) => {
+  const handleTouchStart = (job: Job) => {
+    longPressed.current = false;
+    if (isActive(job)) return;
     longPressTimerRef.current = setTimeout(() => {
-      toggleSelectJob(jobId);
+      longPressed.current = true;
+      toggleSelectJob(job.id);
     }, 500);
+  };
+  // Lifting the finger after a long press also clicks; that click must not undo it.
+  const clickedAfterLongPress = () => {
+    const pressed = longPressed.current;
+    longPressed.current = false;
+    return pressed;
   };
 
   const handleTouchEnd = () => {
@@ -431,11 +444,11 @@ export default function Gallery() {
               }}
             >
               <option value="all">전체 계열</option>
-              <option value="flux">Flux 계열</option>
-              <option value="krea2">Krea2 계열</option>
-              <option value="moss">MOSS 계열</option>
-              <option value="qwen21">Qwen2.5 계열</option>
-              <option value="ltx2">LTX 2.5 영상</option>
+              {families.map((family) => (
+                <option key={family.id} value={family.id}>
+                  {family.label} {family.video ? '영상' : '계열'}
+                </option>
+              ))}
             </SelectControl>
           </div>
           <div className="w-28 shrink-0 sm:w-36">
@@ -470,7 +483,11 @@ export default function Gallery() {
           const top = event.currentTarget.scrollTop;
           viewRef.current.scrollTop = top;
           if (top === remoteScrollRef.current) remoteScrollRef.current = null;
-          else persistView();
+          else {
+            // Saved once scrolling stops: every save is written and sent to other devices.
+            clearTimeout(scrollSave.current);
+            scrollSave.current = setTimeout(persistView, 400);
+          }
           const prev = lastScrollTopRef.current;
           if (
             top === 0 ||
@@ -502,32 +519,37 @@ export default function Gallery() {
                     className={`group relative flex h-full min-w-0 flex-col overflow-hidden rounded-2xl border bg-white transition ${
                       isChecked ? 'border-olive ring-2 ring-olive/50' : 'border-line'
                     }`}
-                    onTouchStart={() => handleTouchStart(j.id)}
+                    onTouchStart={() => handleTouchStart(j)}
                     onTouchEnd={handleTouchEnd}
                   >
-                    <button
-                      type="button"
-                      role="checkbox"
-                      aria-checked={isChecked}
-                      aria-label={j.video ? '영상 선택' : '이미지 선택'}
-                      onClick={() => toggleSelectJob(j.id)}
-                      className="absolute left-1.5 top-1.5 z-10 flex h-9 w-9 items-center justify-center"
-                    >
-                      <span
-                        className={`flex h-[22px] w-[22px] items-center justify-center rounded-md border-2 shadow-sm transition ${
-                          isChecked
-                            ? 'border-olive bg-olive text-white'
-                            : 'border-white bg-black/25 text-transparent hover:bg-black/40'
-                        }`}
+                    {!isActive(j) && (
+                      <button
+                        type="button"
+                        role="checkbox"
+                        aria-checked={isChecked}
+                        aria-label={j.video ? '영상 선택' : '이미지 선택'}
+                        onClick={() => {
+                          if (!clickedAfterLongPress()) toggleSelectJob(j.id);
+                        }}
+                        className="absolute left-1.5 top-1.5 z-10 flex h-9 w-9 items-center justify-center"
                       >
-                        <Check size={14} strokeWidth={3} aria-hidden="true" />
-                      </span>
-                    </button>
+                        <span
+                          className={`flex h-[22px] w-[22px] items-center justify-center rounded-md border-2 shadow-sm transition ${
+                            isChecked
+                              ? 'border-olive bg-olive text-white'
+                              : 'border-white bg-black/25 text-transparent hover:bg-black/40'
+                          }`}
+                        >
+                          <Check size={14} strokeWidth={3} aria-hidden="true" />
+                        </span>
+                      </button>
+                    )}
 
                     <button
                       className="relative block aspect-[3/4] w-full overflow-hidden bg-stone"
                       onClick={() => {
-                        if (isSelecting) {
+                        if (clickedAfterLongPress()) return;
+                        if (isSelecting && !isActive(j)) {
                           toggleSelectJob(j.id);
                         } else {
                           setSelected(j.id);
@@ -620,7 +642,7 @@ export default function Gallery() {
                             icon={Trash2}
                             danger
                             label="기록 삭제"
-                            disabled={['submitting', 'running', 'queued'].includes(j.status)}
+                            disabled={isActive(j)}
                             onClick={() => setRemove(j)}
                           />
                         </div>
@@ -670,7 +692,7 @@ export default function Gallery() {
             <span className="whitespace-nowrap text-xs font-bold text-ink">
               {selectedIds.size}개 선택
             </span>
-            {selectedIds.size < shown.length && (
+            {selectedIds.size < selectable.length && (
               <button
                 type="button"
                 onClick={handleSelectAll}

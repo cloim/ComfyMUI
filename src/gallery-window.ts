@@ -1,4 +1,6 @@
+import { families } from './model-families';
 import { readState } from './storage';
+
 // Cards contain a 3:4 image, a 76px footer, two borders and a 12px row gap.
 export function galleryRowHeight(width: number, columns: number) {
   const imageWidth = Math.max(1, (width - (columns - 1) * 12) / columns - 2);
@@ -43,9 +45,7 @@ export function readGalleryView(): GalleryView {
     if (!raw || typeof raw !== 'object') return empty;
     return {
       search: typeof raw.search === 'string' ? raw.search : '',
-      family: ['all', 'flux', 'krea2', 'moss', 'qwen21', 'ltx2'].includes(raw.family)
-        ? raw.family
-        : 'all',
+      family: families.some((family) => family.id === raw.family) ? raw.family : 'all',
       lora: ['all', 'with_lora', 'without_lora'].includes(raw.lora) ? raw.lora : 'all',
       scrollTop:
         typeof raw.scrollTop === 'number' && Number.isFinite(raw.scrollTop)

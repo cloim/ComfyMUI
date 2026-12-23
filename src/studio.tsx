@@ -71,6 +71,7 @@ import {
 } from './gallery';
 import type { FamilyAssignments } from './models';
 import { useDatabaseState } from './db-state';
+import { showNotification } from './notifications';
 
 const PENDING_RUN_KEY = 'cm-pending-workflow-run';
 const PENDING_RUN_TTL = 10 * 60 * 1000;
@@ -422,8 +423,11 @@ function useStudioState() {
             : undefined;
 
           // Some ComfyUI versions send executing { node: null } or status without prompt_id when done
-          if (!j && data && (data.node === null || type === 'executing')) {
-            j = jobRef.current.find((item) => item.status === 'running');
+          // An event that names another prompt belongs to another app on the same server.
+          if (!j && data && !data.prompt_id && (data.node === null || type === 'executing')) {
+            j = jobRef.current.find(
+              (item) => item.status === 'running' && item.base === connection.base,
+            );
           }
 
           if (!j || ['complete', 'error', 'cancelled'].includes(j.status)) return;
@@ -925,13 +929,14 @@ function useStudioState() {
       notify('대기 중인 작업이 없어요');
       return;
     }
-    const idsToDelete = pendingJobs.map((j) => j.id);
-
-    if (idsToDelete.length > 0) {
+    // Jobs may wait on more than one server address.
+    for (const base of new Set(pendingJobs.map((j) => j.base))) {
       try {
-        await request(connection.base, '/queue', {
+        await request(base, '/queue', {
           method: 'POST',
-          body: JSON.stringify({ delete: idsToDelete }),
+          body: JSON.stringify({
+            delete: pendingJobs.filter((j) => j.base === base).map((j) => j.id),
+          }),
         });
       } catch (e) {
         notify((e as Error).message);
@@ -1228,14 +1233,13 @@ function useStudioState() {
             'Notification' in window &&
             Notification.permission === 'granted'
           ) {
-            try {
-              new Notification('ComfyMUI 생성 완료', {
-                body: j.text
-                  ? `${j.text.slice(0, 50)} 프롬프트 추출이 끝났습니다`
-                  : `${j.settings.positive.slice(0, 50) || (j.video ? '새 영상' : '새 이미지')} 생성이 끝났습니다`,
-                icon: '/icon-192.png',
-              });
-            } catch {}
+            void showNotification('ComfyMUI 생성 완료', {
+              body: j.text
+                ? `${j.text.slice(0, 50)} 프롬프트 추출이 끝났습니다`
+                : `${j.settings.positive.slice(0, 50) || (j.video ? '새 영상' : '새 이미지')} 생성이 끝났습니다`,
+              icon: '/icon-192.png',
+              tag: j.id,
+            });
           }
           if (notificationsEnabled && 'vibrate' in navigator) {
             try {
@@ -1283,7 +1287,7 @@ function useStudioState() {
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, []);
 
-  const completedJobCount = jobs.filter((j) => !j.video && j.status === 'complete').length;
+  const completedJobCount = jobs.filter((j) => j.status === 'complete').length;
   useEffect(() => {
     void refreshGallery(true);
   }, [connection.base, completedJobCount]);

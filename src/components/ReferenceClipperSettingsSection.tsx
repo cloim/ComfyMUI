@@ -18,6 +18,7 @@ import {
 import { useStudioSelector } from '../studio';
 import { ReferencePickerModal } from './ReferencePickerModal';
 import { Section, Spinner, Status } from './ui';
+import { copyText as copyToClipboard } from '../clipboard';
 
 export function ReferenceClipperSettingsSection() {
   const notify = useStudioSelector((s) => s.notify);
@@ -58,7 +59,7 @@ export function ReferenceClipperSettingsSection() {
 
   async function copyText(key: string, value: string, message: string) {
     try {
-      await navigator.clipboard.writeText(value);
+      await copyToClipboard(value);
       setCopiedKey(key);
       notify(message);
       setTimeout(() => setCopiedKey((cur) => (cur === key ? '' : cur)), 1800);
